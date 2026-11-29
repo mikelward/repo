@@ -73,13 +73,15 @@ ACTIONS_APP_ID = 15368
 # The rule types this module manages. Everything else in a ruleset it
 # updates is carried through untouched (see _build_update_body), so this
 # set says what gets written, not what may be present.
-# required_linear_history and non_fast_forward take no parameters, unlike
-# the other two: managing them is purely a presence check.
+# required_linear_history, non_fast_forward and deletion take no
+# parameters, unlike the other two: managing them is purely a presence
+# check.
 MANAGED_RULE_TYPES = {
     "required_status_checks",
     "pull_request",
     "required_linear_history",
     "non_fast_forward",
+    "deletion",
 }
 # GitHub's ref-name conditions accept fnmatch-style globs; a ref containing
 # one of these is not something this module's literal matching can safely
@@ -1596,6 +1598,7 @@ def _create_body(ruleset_name, checks, deferred=()):
             },
             {"type": "required_linear_history"},
             {"type": "non_fast_forward"},
+            {"type": "deletion"},
         ],
     }
 
@@ -1643,6 +1646,8 @@ def _enforced_lines(target_rules, indent="  "):
         lines.append(f"{indent}commit history must be linear")
     if "non_fast_forward" in now:
         lines.append(f"{indent}force pushes are blocked")
+    if "deletion" in now:
+        lines.append(f"{indent}branch deletion is blocked")
     # A rule this module does not manage -- required_signatures,
     # required_deployments, whatever else a hand-made ruleset carried --
     # is preserved by an update and becomes effective on every ref the
@@ -1690,6 +1695,7 @@ def _newly_enforced(original_rules, target_rules):
     for rule_type, description in (
         ("required_linear_history", "commit history must be linear"),
         ("non_fast_forward", "force pushes are blocked"),
+        ("deletion", "branch deletion is blocked"),
     ):
         if rule_type in now and rule_type not in was:
             added.append(description)
@@ -1812,6 +1818,7 @@ def _build_update_body(repo, existing_id, checks, ruleset_name, deferred=(), def
     has_pull_request = False
     has_linear_history = False
     has_non_fast_forward = False
+    has_deletion = False
     new_rules = []
     for rule in original.get("rules") or []:
         rule = dict(rule)
@@ -1837,6 +1844,8 @@ def _build_update_body(repo, existing_id, checks, ruleset_name, deferred=(), def
             has_linear_history = True
         elif rule.get("type") == "non_fast_forward":
             has_non_fast_forward = True
+        elif rule.get("type") == "deletion":
+            has_deletion = True
         new_rules.append(rule)
 
     # Newly required: a context the ruleset does not require today, OR one it
@@ -1991,6 +2000,8 @@ def _build_update_body(repo, existing_id, checks, ruleset_name, deferred=(), def
         new_rules.append({"type": "required_linear_history"})
     if not has_non_fast_forward:
         new_rules.append({"type": "non_fast_forward"})
+    if not has_deletion:
+        new_rules.append({"type": "deletion"})
 
     target = dict(original)
     target["rules"] = new_rules

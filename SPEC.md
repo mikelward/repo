@@ -175,8 +175,8 @@ setup`, always on unless a flag opts the repository out:
 - **One branch ruleset named `main`**, targeting `~DEFAULT_BRANCH`,
   `refs/heads/main` and `refs/heads/master`: pull requests required,
   rebase the only merge method, conversation resolution required, linear
-  history, no force pushes, and the required checks `lanes`, `codex` and
-  `zizmor` with branches required up to date -- `lanes` bound to the lanes
+  history, no force pushes, no deletion, and the required checks `lanes`,
+  `codex` and `zizmor` with branches required up to date -- `lanes` bound to the lanes
   App once that App publishes it. A Vercel project requires its
   deployment too: every context Vercel's App (`vercel[bot]`) has posted on
   the default branch's head -- `Vercel` -- bound to that App, whatever

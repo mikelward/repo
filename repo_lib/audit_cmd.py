@@ -28,19 +28,18 @@ requires by default.
 What this checks independently of what `repo setup`'s ruleset step itself
 manages (ported from the shell's own header comment, since extended):
 `repo setup` sets required_status_checks, pull_request (conversation
-resolution, up to date, rebase-only), required_linear_history, and
-non_fast_forward through a ruleset it owns by name, and deliberately
+resolution, up to date, rebase-only), required_linear_history,
+non_fast_forward and deletion through a ruleset it owns by name, and deliberately
 leaves every other field of that ruleset untouched on update -- including
 bypass_actors, which this module reads back and reports on every branch
 ruleset whose conditions plainly cover the target branch (literal match
 only -- a pattern such as "refs/heads/*" is reported unevaluated rather
-than guessed at). This module checks required_linear_history and
-non_fast_forward too, on its own account rather than trusting `repo
-setup` wrote them: a bypass actor can defeat either regardless of what
-the ruleset says (see the note `repo setup` itself now prints when one
-exists), so this is independent verification of what actually holds, not
-a check on a field `repo setup` has no opinion on -- unlike deletion,
-which genuinely is one: a required check means nothing if the branch it
+than guessed at). This module checks required_linear_history,
+non_fast_forward and deletion too, on its own account rather than
+trusting `repo setup` wrote them: a bypass actor can defeat any of them
+regardless of what the ruleset says (see the note `repo setup` itself
+now prints when one exists), so this is independent verification of
+what actually holds. A required check means nothing if the branch it
 protects can be force-pushed or deleted out from under it. When
 auditing the default branch (no --branch given), it flags a default
 branch not literally named "main". When AUDITING THE REPOSITORY'S REAL

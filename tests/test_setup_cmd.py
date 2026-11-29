@@ -1709,6 +1709,7 @@ class SetupCmdTest(unittest.TestCase):
         types = [rule["type"] for rule in body["rules"]]
         self.assertIn("required_linear_history", types)
         self.assertIn("non_fast_forward", types)
+        self.assertIn("deletion", types)
         self.assertIn(f"{REPO}: created ruleset", out)
 
     def test_default_checks_used_when_no_rule_given(self):
@@ -1793,6 +1794,8 @@ class SetupCmdTest(unittest.TestCase):
         types = [rule["type"] for rule in body["rules"]]
         self.assertEqual(types.count("required_linear_history"), 1)
         self.assertEqual(types.count("non_fast_forward"), 1)
+        # This ruleset predates the deletion rule, so the update adds it.
+        self.assertEqual(types.count("deletion"), 1)
         self.assertIn("now also targeting ~DEFAULT_BRANCH, refs/heads/master", out)
         self.assertIn("scope: also targeting ~DEFAULT_BRANCH", err)
         # A preserved bypass actor overrides every rule above, old and new
@@ -1837,6 +1840,7 @@ class SetupCmdTest(unittest.TestCase):
                 },
                 {"type": "required_linear_history"},
                 {"type": "non_fast_forward"},
+                {"type": "deletion"},
             ],
         }
 
@@ -2252,6 +2256,7 @@ class SetupCmdTest(unittest.TestCase):
                 },
                 {"type": "required_linear_history"},
                 {"type": "non_fast_forward"},
+                {"type": "deletion"},
             ],
         }
         code, out, err = _run(fake, ["--force", "-v", "--rule", "lanes", REPO])
@@ -2297,6 +2302,7 @@ class SetupCmdTest(unittest.TestCase):
                 },
                 {"type": "required_linear_history"},
                 {"type": "non_fast_forward"},
+                {"type": "deletion"},
             ],
         }
         code, out, err = _run(fake, ["--force", "-v", "--rule", "lanes", REPO])
@@ -2345,6 +2351,7 @@ class SetupCmdTest(unittest.TestCase):
                 },
                 {"type": "required_linear_history"},
                 {"type": "non_fast_forward"},
+                {"type": "deletion"},
             ],
         }
         code, out, err = _run(fake, ["--dry-run", "--rule", "lanes", REPO])
@@ -2647,6 +2654,7 @@ class SetupCmdTest(unittest.TestCase):
             },
             {"type": "required_linear_history"},
             {"type": "non_fast_forward"},
+            {"type": "deletion"},
         ]
         scope = {"ref_name": {"include": list(_HARDENED_SCOPE), "exclude": []}}
         fake.ruleset_objects["1"] = {
@@ -3468,6 +3476,7 @@ class SetupCmdTest(unittest.TestCase):
                 },
                 {"type": "required_linear_history"},
                 {"type": "non_fast_forward"},
+                {"type": "deletion"},
             ],
         }
         code, out, err = _run(fake, ["--rule", "lanes", "-v", REPO], isatty=False)
@@ -3539,6 +3548,7 @@ class SetupCmdTest(unittest.TestCase):
                 },
                 {"type": "required_linear_history"},
                 {"type": "non_fast_forward"},
+                {"type": "deletion"},
             ],
         }
 
@@ -4685,6 +4695,7 @@ def _rules_with(contexts):
         },
         {"type": "required_linear_history"},
         {"type": "non_fast_forward"},
+        {"type": "deletion"},
     ]
 
 
@@ -4742,6 +4753,26 @@ class UpdatePlanTest(unittest.TestCase):
         self.assertIn("commit history must be linear", plan)
         self.assertNotIn("force pushes are blocked", plan)
         self.assertNotIn("would newly require", plan)
+
+    def test_an_update_adds_the_deletion_rule_a_ruleset_lacks(self):
+        # Rulesets written before setup managed `deletion` lack it, and
+        # repo audit reports that as a gap: the update adds it, and that
+        # one line is the plan.
+        fake = self._existing(("lanes", "codex", "zizmor"))
+        fake.ruleset_objects["1"]["rules"] = [
+            r for r in fake.ruleset_objects["1"]["rules"] if r["type"] != "deletion"
+        ]
+        rules_flags = ["--rule", "lanes", "--rule", "codex", "--rule", "zizmor", REPO]
+        code, out, err = _run(fake, ["--dry-run", *rules_flags])
+        plan = out + err
+        self.assertIn("branch deletion is blocked", plan)
+        self.assertNotIn("force pushes are blocked", plan)
+        self.assertNotIn("would newly require", plan)
+        code, out, err = _run(fake, ["--force", *rules_flags])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(fake.puts), 1)
+        types = [r["type"] for r in fake.puts[0][1]["rules"]]
+        self.assertEqual(types.count("deletion"), 1)
 
     def test_an_update_keeps_both_bindings_of_a_check_required_from_two_apps(self):
         # GitHub lets one name be required from two Apps as two entries.
@@ -4978,6 +5009,7 @@ class UpdatePlanTest(unittest.TestCase):
         self.assertIn("review conversations must be resolved", plan)
         self.assertIn("commit history must be linear", plan)
         self.assertIn("force pushes are blocked", plan)
+        self.assertIn("branch deletion is blocked", plan)
 
     def test_widening_the_scope_names_what_becomes_enforced_there(self):
         # The rules do not change, so the delta is empty -- but master
@@ -7081,6 +7113,7 @@ class LanesCredentialStepTest(unittest.TestCase):
                 },
                 {"type": "required_linear_history", "parameters": {}},
                 {"type": "non_fast_forward", "parameters": {}},
+                {"type": "deletion"},
             ],
         }
 
@@ -8124,6 +8157,7 @@ class LanesCredentialStepTest(unittest.TestCase):
                     },
                     {"type": "required_linear_history"},
                     {"type": "non_fast_forward"},
+                    {"type": "deletion"},
                 ],
             }
             fake.check_runs = {fake.default_head_sha: [("lanes", 12345)]}
@@ -10369,6 +10403,7 @@ class BootstrapStepTest(unittest.TestCase):
         self.assertEqual(ruleset_posts[0]["rules"][0]["parameters"]["required_status_checks"], [])
         self.assertEqual({r["type"] for r in ruleset_posts[0]["rules"]}, {
             "required_status_checks", "pull_request", "required_linear_history", "non_fast_forward",
+            "deletion",
         })
         self.assertIn(
             "deferred, not required yet: 'lanes' waits for .github/workflows/ci.yml to be on "
@@ -11378,6 +11413,7 @@ class BootstrapStepTest(unittest.TestCase):
                 },
                 {"type": "required_linear_history"},
                 {"type": "non_fast_forward"},
+                {"type": "deletion"},
             ],
         }
         code, out, err = _run(fake, ["--force", "-v", "--rule", "lanes", REPO])
@@ -11413,7 +11449,8 @@ class BootstrapStepTest(unittest.TestCase):
         failed_line = next(line for line in err.splitlines() if line.startswith("error: failed on:"))
         self.assertNotIn("ruleset", failed_line)
         self.assertEqual(len(fake.puts), 1)
-        self.assertEqual(fake.puts[0][1]["rules"][-2]["parameters"]["required_status_checks"], [])
+        checks_rule = next(r for r in fake.puts[0][1]["rules"] if r["type"] == "required_status_checks")
+        self.assertEqual(checks_rule["parameters"]["required_status_checks"], [])
         self.assertIn("'lanes' waits until the fleet CI scaffold can be planned", out)
 
     def test_pull_request_protection_re_added_during_the_wait_is_written_when_it_strands_nothing(self):
