@@ -5580,6 +5580,27 @@ class LanesCredentialStepTest(unittest.TestCase):
         self.assertNotIn("nothing uses it", err)
         self.assertNotIn("not set", err)
 
+    def test_a_placed_pair_is_kept_while_nothing_publishes_as_the_app(self):
+        # Once placed ahead of the migration, the pair is left alone: nothing
+        # reads it and nothing binds `lanes` until a workflow publishes as
+        # the App, so rewriting it made every run over the repository a
+        # change. --rotate still rewrites it.
+        fake = self._publisher(self.AMBIENT)
+        fake.secret_names = set()
+        fake.env_secret_names = {"lanes": set(self.PAIR)}
+        fake.env_policies = {"lanes": ["main"]}
+        code, out, err = self._supply_pair(fake, ["-v"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.written_secrets, [])
+        self.assertIn(
+            "lanes: LANES_APP_ID already in environment 'lanes'; kept (--rotate rewrites it)", err
+        )
+        code, out, err = self._supply_pair(fake, ["--rotate"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            sorted(w[0] for w in fake.written_secrets), ["LANES_APP_ID", "LANES_APP_PRIVATE_KEY"]
+        )
+
     def test_a_config_supplied_pair_is_placed_like_a_command_line_one(self):
         # The pair read from the fleet config provisions exactly as the
         # typed --credential pair does -- this is what lets the convergence

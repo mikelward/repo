@@ -27,8 +27,10 @@ whose value has changed is therefore rotated deliberately, by one fleet
 pass with `--rotate`, which rewrites every supplied credential wherever it
 is used. Until then the environment keeps the old value. The lanes App
 pair is the exception: its id is also what `lanes` is bound to, so the pair
-is kept only once `lanes` already requires that App, and is otherwise
-written so the binding and the pair can never name different Apps.
+is kept only once `lanes` already requires that App, or while no workflow
+publishes as the App at all (nothing reads it, and nothing binds `lanes`
+until one does), and is otherwise written so the binding and the pair can
+never name different Apps.
 
 That is the whole product. An operator never tailors the command to a
 repository -- never `--no-rules` for this one and a shorter `--credential`
