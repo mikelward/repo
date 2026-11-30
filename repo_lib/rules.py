@@ -70,6 +70,17 @@ DEFAULT_CHECKS = ["lanes", "codex", "zizmor"]
 # rulesets came to carry it. A real App binding supersedes it (see
 # _build_update_body); nothing else here reads it as one.
 ACTIONS_APP_ID = 15368
+# The checks only workflows ever publish, with the workflow token: Codex's
+# verdict (codex-review.yml) and zizmor's scan. No App will publish them,
+# so requiring one from GitHub Actions is the binding it can have, not one
+# to replace. It is no weaker than an unbound requirement -- it still turns
+# away a status a person posts with their own token -- so it is accepted as
+# it stands rather than reported on every run, which kept a repository
+# carrying it from ever settling. `lanes` is not here: the lanes App
+# publishes it, and binding it to that App is the fix.
+ACTIONS_PUBLISHED_CHECKS = frozenset({"codex", "zizmor"})
+# The user a commit status posted with a workflow's own token is created by.
+ACTIONS_BOT_LOGIN = "github-actions[bot]"
 # The rule types this module manages. Everything else in a ruleset it
 # updates is carried through untouched (see _build_update_body), so this
 # set says what gets written, not what may be present.
@@ -303,6 +314,11 @@ def _collect_reported(repo, wanted, ref=None, passed=False, shas=None, passing=f
     login_for = {}
 
     def bot_login(iid):
+        if iid == ACTIONS_APP_ID:
+            # GitHub Actions is not an installed App, so there is nothing to
+            # look up: a status a workflow posts with its token is created
+            # by this fixed bot.
+            return ACTIONS_BOT_LOGIN
         if iid not in login_for:
             try:
                 slug = apps.app_slug_for_id(owner, iid)
@@ -1544,6 +1560,7 @@ def _ambient_bindings(body):
             if rule.get("type") == "required_status_checks"
             for entry in (rule.get("parameters") or {}).get("required_status_checks") or []
             if entry.get("context") and entry.get("integration_id") == ACTIONS_APP_ID
+            and entry["context"] not in ACTIONS_PUBLISHED_CHECKS
         }
     )
 

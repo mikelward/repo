@@ -1298,6 +1298,7 @@ def run(args):
                 context
                 for context, integration_id in required_entries
                 if integration_id == rules.ACTIONS_APP_ID
+                and context not in rules.ACTIONS_PUBLISHED_CHECKS
             )
             try:
                 # The Actions-bound entry is kept out of the SCAN, not only
@@ -1317,12 +1318,22 @@ def run(args):
                     # never happens, and a context nothing has ever
                     # produced -- a typo, a workflow since deleted -- still
                     # gets its merge-blocking "never reported" finding.
+                    # A check accepted as Actions-bound (codex, zizmor)
+                    # keeps its id: GitHub Actions' bot needs no lookup,
+                    # and evidence from any other producer must not pass
+                    # for it (Codex, mikelward/repo#116).
                     # Dropping the entry outright suppressed that, and the
                     # ambient advisory's own remedy (drop the binding)
                     # would have left the phantom context required (Codex,
                     # mikelward/repo#70).
                     [
-                        (context, None if integration_id == rules.ACTIONS_APP_ID else integration_id)
+                        (
+                            context,
+                            None
+                            if integration_id == rules.ACTIONS_APP_ID
+                            and context not in rules.ACTIONS_PUBLISHED_CHECKS
+                            else integration_id,
+                        )
                         for context, integration_id in required_entries
                         # Omitted rather than unbound: unbinding it made it
                         # indistinguishable from a genuinely unbound entry of

@@ -4865,9 +4865,31 @@ class UpdatePlanTest(unittest.TestCase):
         code, out, err = _run(fake, ["--dry-run", REPO])
         plan = out + err
         self.assertIn(f"'lanes' is required from App {rules.ACTIONS_APP_ID} (GitHub Actions)", plan)
-        self.assertIn(f"'codex' is required from App {rules.ACTIONS_APP_ID} (GitHub Actions)", plan)
+        # `codex` is only ever published by a workflow, so GitHub Actions
+        # is the binding it can have: accepted, not reported.
+        self.assertNotIn(f"'codex' is required from App {rules.ACTIONS_APP_ID}", plan)
         # Not a rewrite: dropping the id would loosen what satisfies the
         # check, and this tool only ever adds.
+        self.assertEqual(fake.puts, [])
+
+    def test_codex_and_zizmor_bound_to_github_actions_need_nothing(self):
+        # The only binding a workflow-published check can have: a
+        # repository carrying it settles, with nothing said and nothing
+        # written.
+        fake = self._existing(("lanes", "codex", "zizmor"))
+        checks_rule = next(
+            r for r in fake.ruleset_objects["1"]["rules"] if r["type"] == "required_status_checks"
+        )
+        checks_rule["parameters"]["required_status_checks"] = [
+            {"context": "lanes"},
+            {"context": "codex", "integration_id": rules.ACTIONS_APP_ID},
+            {"context": "zizmor", "integration_id": rules.ACTIONS_APP_ID},
+        ]
+        fake.check_runs = {
+            fake.default_head_sha: ["lanes", ("codex", rules.ACTIONS_APP_ID), ("zizmor", rules.ACTIONS_APP_ID)]
+        }
+        code, out, err = _run(fake, ["--dry-run", REPO])
+        self.assertNotIn("HEADS UP", out + err)
         self.assertEqual(fake.puts, [])
 
     def test_a_kept_check_bound_to_github_actions_is_called_out_too(self):
