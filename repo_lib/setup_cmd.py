@@ -1187,7 +1187,14 @@ def _plan_credentials(repo, specs, rotate=False):
         # authenticating as one App while the ruleset requires another --
         # every merge blocked (Codex, mikelward/repo#107) -- so the pair is
         # written as before and the binding follows it.
-        keep=_lanes_bound_to(repo, given.get(app_id)),
+        #
+        # With no publisher at all the pair is kept too: nothing reads it,
+        # and nothing binds `lanes` to the App until a workflow publishes
+        # as it. The first run after one does finds the check unbound, so
+        # it writes the supplied pair before the binding follows. Without
+        # this, a repository waiting on that migration rewrote the pair on
+        # every run and never settled at "nothing to change".
+        keep=not publishers or _lanes_bound_to(repo, given.get(app_id)),
     )
     if len(plan.unfixed) > unfixed_before:
         # The move refused -- a publisher without the environment, or no
