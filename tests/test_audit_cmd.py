@@ -1200,6 +1200,65 @@ class AuditCmdTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("[ok] every required check has reported", out)
 
+    def test_codex_and_zizmor_bound_to_github_actions_pass(self):
+        # Only workflows publish them, so GitHub Actions is the binding they
+        # can have: no gap, and the audit passes.
+        fake = FakeGh()
+        fake.effective_rules = [
+            _pull_request_rule(),
+            _status_checks_rule(["lanes", ("codex", rules.ACTIONS_APP_ID), ("zizmor", rules.ACTIONS_APP_ID)]),
+            {"type": "required_linear_history", "parameters": {}},
+            {"type": "non_fast_forward", "parameters": {}},
+            {"type": "deletion", "parameters": {}},
+        ]
+        fake.check_runs = {
+            fake.default_head_sha: ["lanes", ("codex", rules.ACTIONS_APP_ID), ("zizmor", rules.ACTIONS_APP_ID)]
+        }
+        code, out, err = _run(fake, [REPO])
+        self.assertNotIn("GitHub Actions", out)
+        self.assertEqual(code, 0, out + err)
+
+    def test_an_actions_bound_codex_reported_only_by_a_person_is_a_gap(self):
+        # Accepting the Actions binding must not accept evidence from any
+        # producer: a `codex` status a person posted with their own token
+        # never satisfies it (Codex, mikelward/repo#116).
+        fake = FakeGh()
+        fake.effective_rules = [
+            _pull_request_rule(),
+            _status_checks_rule(["lanes", ("codex", rules.ACTIONS_APP_ID), "zizmor"]),
+            {"type": "required_linear_history", "parameters": {}},
+            {"type": "non_fast_forward", "parameters": {}},
+            {"type": "deletion", "parameters": {}},
+        ]
+        fake.check_runs = {fake.default_head_sha: ["lanes", "zizmor"]}
+        fake.statuses = {fake.default_head_sha: ["codex"]}
+        fake.status_creators = {fake.default_head_sha: [("codex", "someone")]}
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 1, err)
+        self.assertIn(
+            f"required but never reported by the App it is bound to: "
+            f"'codex' (needs App {rules.ACTIONS_APP_ID})",
+            out,
+        )
+
+    def test_an_actions_bound_codex_status_from_a_workflow_passes(self):
+        # codex-review.yml posts `codex` as a commit status with the
+        # workflow token, created by GitHub Actions' bot: no installation
+        # lookup, and it satisfies the binding.
+        fake = FakeGh()
+        fake.effective_rules = [
+            _pull_request_rule(),
+            _status_checks_rule(["lanes", ("codex", rules.ACTIONS_APP_ID), "zizmor"]),
+            {"type": "required_linear_history", "parameters": {}},
+            {"type": "non_fast_forward", "parameters": {}},
+            {"type": "deletion", "parameters": {}},
+        ]
+        fake.check_runs = {fake.default_head_sha: ["lanes", "zizmor"]}
+        fake.statuses = {fake.default_head_sha: ["codex"]}
+        fake.status_creators = {fake.default_head_sha: [("codex", "github-actions[bot]")]}
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 0, out + err)
+
     def test_a_check_bound_to_github_actions_is_named_not_a_coverage_gap(self):
         # App 15368 is GitHub Actions: there is no installation to find, so
         # asking whether it covers the repository reports a gap that is not

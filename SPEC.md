@@ -196,7 +196,11 @@ setup`, always on unless a flag opts the repository out:
   runs as that App, a pull request's own included, so requiring a check
   FROM it excludes nobody who could already produce it. GitHub's ruleset
   UI attaches it whenever a check is picked from the suggestion list, so
-  it arrives looking like a binding. A run says so on every repository
+  it arrives looking like a binding. `codex` and `zizmor` are the
+  exception: only workflows ever publish them, so GitHub Actions is the
+  binding they can have, no weaker than none (it still turns away a
+  status a person posts with their own token), and it is accepted as it
+  stands. For any other check, a run says so on every repository
   where it still stands once the run is over -- judged from what the run
   left behind, not from what it planned, since a binding write it
   intended and then could not make leaves the entry exactly where it
