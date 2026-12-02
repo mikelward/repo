@@ -1574,10 +1574,27 @@ def ambient_binding_lines(contexts):
     return [
         f"HEADS UP: '{context}' is required from App {ACTIONS_APP_ID} (GitHub Actions), "
         "which every workflow in this repository posts its check runs as -- so it reads as an "
-        "App binding while excluding nobody who could already produce the check. Bind it to the "
-        "App that should publish it, or drop the binding in the ruleset by hand."
+        "App binding while excluding nobody who could already produce the check. "
+        + _ambient_remedy(context)
         for context in contexts
     ]
+
+
+def _ambient_remedy(context):
+    """What clears an Actions-bound `context`. For `lanes` it is the same
+    fleet loop, run again: once the default branch publishes `lanes` as the
+    lanes App and the App has posted it, a run supplying that App's pair
+    binds the check to it and the write drops the Actions entry
+    (_build_update_body). Telling an operator with a fleet of repositories
+    to edit each ruleset by hand is the per-repository tailoring SPEC rules
+    out (maintainer, 2026-12-02)."""
+    if context == "lanes":
+        return (
+            "Once a workflow on the default branch publishes it as the lanes App and the App "
+            "has posted it, run this again with the App's credentials: it re-binds the check "
+            "to the App."
+        )
+    return "Bind it to the App that should publish it, or drop the binding in the ruleset by hand."
 
 
 def _create_body(ruleset_name, checks, deferred=()):
