@@ -4892,6 +4892,132 @@ class UpdatePlanTest(unittest.TestCase):
         self.assertNotIn("HEADS UP", out + err)
         self.assertEqual(fake.puts, [])
 
+    def _with_leftover(self, required):
+        fake = self._existing(("lanes", "codex", "zizmor"))
+        checks_rule = next(
+            r for r in fake.ruleset_objects["1"]["rules"] if r["type"] == "required_status_checks"
+        )
+        checks_rule["parameters"]["required_status_checks"] = required
+        fake.check_runs = {
+            fake.default_head_sha: ["lanes", "codex", "zizmor", ("build", rules.ACTIONS_APP_ID)]
+        }
+        return fake
+
+    def _written_contexts(self, fake):
+        rule = next(
+            r for r in fake.puts[0][1]["rules"] if r["type"] == "required_status_checks"
+        )
+        return [e["context"] for e in rule["parameters"]["required_status_checks"]]
+
+    def test_a_leftover_check_from_github_actions_goes_once_lanes_gates_the_build(self):
+        # Removing each pre-lanes check by hand across the fleet is the
+        # per-repository work SPEC rules out (maintainer, 2026-12-02).
+        fake = self._with_leftover(
+            [
+                {"context": "lanes"},
+                {"context": "codex"},
+                {"context": "zizmor"},
+                {"context": "build", "integration_id": rules.ACTIONS_APP_ID},
+            ]
+        )
+        code, out, err = _run(fake, ["--force", REPO])
+        self.assertEqual(self._written_contexts(fake), ["lanes", "codex", "zizmor"])
+        self.assertNotIn("HEADS UP: 'build'", out + err)
+
+    def test_the_plan_names_the_check_it_stops_requiring(self):
+        fake = self._with_leftover(
+            [
+                {"context": "lanes"},
+                {"context": "codex"},
+                {"context": "zizmor"},
+                {"context": "build", "integration_id": rules.ACTIONS_APP_ID},
+            ]
+        )
+        code, out, err = _run(fake, ["--dry-run", REPO])
+        self.assertIn("no longer requires 'build'", out + err)
+        self.assertEqual(fake.puts, [])
+
+    def test_the_plan_names_an_actions_entry_dropped_beside_another_apps(self):
+        # The name stays required from the other App, so a by-name diff
+        # would say nothing about the Actions entry going (Codex,
+        # mikelward/repo#118).
+        fake = self._with_leftover(
+            [
+                {"context": "lanes"},
+                {"context": "codex"},
+                {"context": "zizmor"},
+                {"context": "build", "integration_id": rules.ACTIONS_APP_ID},
+                {"context": "build", "integration_id": 4242},
+            ]
+        )
+        code, out, err = _run(fake, ["--dry-run", REPO])
+        self.assertIn("no longer requires 'build'", out + err)
+
+    def test_binding_a_check_is_not_reported_as_dropping_it(self):
+        # Tightening a check to an App replaces its entry; the plan must not
+        # call that a removal (Codex, mikelward/repo#118).
+        before = {"rules": [{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [
+                {"context": "lanes"},
+                {"context": "build", "integration_id": rules.ACTIONS_APP_ID},
+            ]}}]}
+        for was_lanes in ({"context": "lanes"},
+                          {"context": "lanes", "integration_id": rules.ACTIONS_APP_ID}):
+            before["rules"][0]["parameters"]["required_status_checks"][0] = was_lanes
+            after = [{"type": "required_status_checks", "parameters": {
+                "required_status_checks": [
+                    {"context": "lanes", "integration_id": 12345},
+                    {"context": "build", "integration_id": rules.ACTIONS_APP_ID},
+                ]}}]
+            lines = rules._newly_enforced(before["rules"], after)
+            self.assertFalse([l for l in lines if "no longer requires" in l], lines)
+
+    def test_a_leftover_goes_when_lanes_is_kept_beyond_the_asked_for_checks(self):
+        # `--rule codex` does not name `lanes`, but the ruleset keeps
+        # requiring it, so it still gates the build (Codex, mikelward/repo#118).
+        fake = self._with_leftover(
+            [
+                {"context": "lanes"},
+                {"context": "codex"},
+                {"context": "build", "integration_id": rules.ACTIONS_APP_ID},
+            ]
+        )
+        code, out, err = _run(fake, ["--force", "--rule", "codex", REPO])
+        self.assertNotIn("build", self._written_contexts(fake))
+        self.assertIn("lanes", self._written_contexts(fake))
+
+    def test_a_leftover_check_stays_while_lanes_is_not_yet_required(self):
+        # Until `lanes` stands, nothing has shown it gates anything here.
+        fake = self._with_leftover(
+            [
+                {"context": "codex"},
+                {"context": "zizmor"},
+                {"context": "build", "integration_id": rules.ACTIONS_APP_ID},
+            ]
+        )
+        code, out, err = _run(fake, ["--force", REPO])
+        for put in fake.puts:
+            rule = next(r for r in put[1]["rules"] if r["type"] == "required_status_checks")
+            self.assertIn(
+                "build", [e["context"] for e in rule["parameters"]["required_status_checks"]]
+            )
+        self.assertNotIn("no longer requires", out + err)
+
+    def test_an_unbound_check_beyond_the_standard_stays(self):
+        # The floor still holds for everything else: only a check required
+        # from GitHub Actions, which excludes nobody, is a leftover.
+        fake = self._with_leftover(
+            [
+                {"context": "lanes"},
+                {"context": "codex"},
+                {"context": "zizmor"},
+                {"context": "build"},
+                {"context": "deploy", "integration_id": rules.ACTIONS_APP_ID},
+            ]
+        )
+        code, out, err = _run(fake, ["--force", REPO])
+        self.assertEqual(self._written_contexts(fake), ["lanes", "codex", "zizmor", "build"])
+
     def test_a_kept_check_bound_to_github_actions_is_called_out_too(self):
         # `--rule codex` does not name `lanes`, but checks_kept preserves
         # the entry and it stands exactly as hard -- SPEC promises every
@@ -4920,7 +5046,7 @@ class UpdatePlanTest(unittest.TestCase):
         lanes, codex = rules.ambient_binding_lines(["lanes", "codex"])
         self.assertIn("run this again", lanes)
         self.assertNotIn("by hand", lanes)
-        self.assertIn("by hand", codex)
+        self.assertIn("drops it", codex)
 
     def test_a_quiet_run_still_says_a_check_is_bound_to_github_actions(self):
         # The steady state of a repository this is true of: nothing to
@@ -7377,6 +7503,59 @@ class LanesCredentialStepTest(unittest.TestCase):
             {"context": "lanes", "integration_id": 12345},
             checks_rule["parameters"]["required_status_checks"],
         )
+
+    def test_the_binding_write_drops_no_check_the_plan_kept(self):
+        # The main write first requires `lanes`, so its plan keeps `build`;
+        # the binding write after it must not then drop `build` unshown
+        # (Codex, mikelward/repo#118). A later run drops it, in its plan.
+        with tempfile.TemporaryDirectory() as tmp:
+            app_id = _secret_file(tmp, "id.txt", b"12345")
+            key = _secret_file(tmp, "key.pem", b"-----BEGIN RSA PRIVATE KEY-----")
+            fake = self._publisher()
+            fake.env_secret_names = {"lanes": set(self.PAIR)}
+            fake.env_policies = {"lanes": ["main"]}
+            entries = [
+                {"context": "codex"},
+                {"context": "zizmor"},
+                {"context": "build", "integration_id": rules.ACTIONS_APP_ID},
+            ]
+            self._ruleset_requiring(fake, entries)
+            fake.effective_rules = [
+                {
+                    "type": "required_status_checks",
+                    "ruleset_id": 7,
+                    "parameters": {"required_status_checks": entries},
+                }
+            ]
+            fake.check_runs = {
+                fake.default_head_sha: [
+                    ("lanes", 12345), "codex", "zizmor", ("build", rules.ACTIONS_APP_ID)
+                ]
+            }
+            fake.app_coverage = {12345: ("lanes-app", "all")}
+            code, out, err = _run(
+                fake,
+                [
+                    "--force",
+                    "--credential", f"LANES_APP_ID={app_id}",
+                    "--credential", f"LANES_APP_PRIVATE_KEY={key}",
+                    REPO,
+                ],
+            )
+        self.assertGreaterEqual(len(fake.puts), 2, (out, err))
+        for put in fake.puts:
+            checks_rule = next(
+                r for r in put[1]["rules"] if r["type"] == "required_status_checks"
+            )
+            self.assertIn(
+                {"context": "build", "integration_id": rules.ACTIONS_APP_ID},
+                checks_rule["parameters"]["required_status_checks"],
+            )
+        self.assertIn(
+            {"context": "lanes", "integration_id": 12345},
+            checks_rule["parameters"]["required_status_checks"],
+        )
+        self.assertNotIn("no longer requires", out + err)
 
     def test_no_rules_still_refuses_the_move_under_an_actions_bound_entry(self):
         # --no-rules writes no ruleset, so nothing supersedes the Actions

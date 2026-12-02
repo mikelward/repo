@@ -48,7 +48,7 @@ import re
 import sys
 import urllib.parse
 
-from repo_lib import apps, gh
+from repo_lib import apps, credentials, gh
 from repo_lib.common import error, error_lines, info, warn
 
 DEFAULT_RULESET_NAME = "main"
@@ -79,6 +79,8 @@ ACTIONS_APP_ID = 15368
 # carrying it from ever settling. `lanes` is not here: the lanes App
 # publishes it, and binding it to that App is the fix.
 ACTIONS_PUBLISHED_CHECKS = frozenset({"codex", "zizmor"})
+# The fleet's one gate over a repository's CI.
+LANES_CHECK = credentials.LANES_CHECK
 # The user a commit status posted with a workflow's own token is created by.
 ACTIONS_BOT_LOGIN = "github-actions[bot]"
 # The rule types this module manages. Everything else in a ruleset it
@@ -1594,7 +1596,10 @@ def _ambient_remedy(context):
             "has posted it, run this again with the App's credentials: it re-binds the check "
             "to the App."
         )
-    return "Bind it to the App that should publish it, or drop the binding in the ruleset by hand."
+    return (
+        f"A run once '{LANES_CHECK}' is required here drops it, as '{LANES_CHECK}' gates the "
+        "build; to keep it, bind it to the App that should publish it."
+    )
 
 
 def _create_body(ruleset_name, checks, deferred=()):
@@ -1733,6 +1738,33 @@ def _newly_enforced(original_rules, target_rules):
     ):
         if rule_type in now and rule_type not in was:
             added.append(description)
+    # The one thing an update removes (see _build_update_body): said, so a
+    # plan never loosens the gate without naming what it drops.
+    # By (context, App), not by name: a check also required from another
+    # App keeps its name in the list while its Actions entry goes, and that
+    # removal is still one to name (Codex, mikelward/repo#118).
+    def pairs(sc):
+        return {
+            (e.get("context"), e.get("integration_id") or None)
+            for e in sc.get("required_status_checks") or []
+        }
+
+    # Only an Actions entry, and only one nothing replaced: binding a check
+    # to an App swaps out its unbound or Actions entry for a new one, which
+    # tightens it rather than dropping it (Codex, mikelward/repo#118).
+    rebound = {context for context, _ in pairs(sc_now) - pairs(sc_was)}
+    dropped = sorted(
+        {
+            context
+            for context, app in pairs(sc_was) - pairs(sc_now)
+            if app == ACTIONS_APP_ID and context not in rebound
+        }
+    )
+    if dropped:
+        added.append(
+            "no longer requires " + quoted(dropped) + f" from App {ACTIONS_APP_ID} "
+            f"(GitHub Actions): '{LANES_CHECK}' gates the build"
+        )
     return added
 
 
@@ -1781,7 +1813,9 @@ def _widening_hazards(rules, contexts):
     return hazards
 
 
-def _build_update_body(repo, existing_id, checks, ruleset_name, deferred=(), default_branch=None):
+def _build_update_body(
+    repo, existing_id, checks, ruleset_name, deferred=(), default_branch=None, drop_leftovers=True
+):
     """UPDATE does not build a body from scratch: it fetches the existing
     ruleset and edits only the managed rules inside it (plus the ref_name
     include list, see below), since a PUT replaces the whole object and
@@ -1797,8 +1831,10 @@ def _build_update_body(repo, existing_id, checks, ruleset_name, deferred=(), def
     whatever App it was -- since leaving it alone changes nothing about
     what the branch enforces; one it does not require yet is left out,
     and one whose only novelty is an App binding keeps its existing entry.
-    Nothing is ever removed: a check the ruleset requires that `checks`
-    does not name stays (`checks_kept`), since the standard is a floor.
+    Nothing else is removed: a check the ruleset requires that `checks`
+    does not name stays (`checks_kept`), since the standard is a floor --
+    except a leftover required from GitHub Actions once `lanes` stands
+    (see the comment at checks_kept).
     The one shape refused instead (RulesetError, reported) is a ruleset
     that does not reach `default_branch` yet and carries anything that
     could block a pull request there (_widening_hazards): the widening
@@ -1999,8 +2035,35 @@ def _build_update_body(repo, existing_id, checks, ruleset_name, deferred=(), def
     # is a person's decision, made in the ruleset by hand.
     wanted_names = {c for c, _ in entries}
     checks_kept = sorted(c for c in existing_contexts if c not in wanted_names)
+    # The one exception to the floor (maintainer, 2026-12-02): a check
+    # beyond the standard that is required from GitHub Actions, on a
+    # ruleset that already requires `lanes` and goes on requiring it. That
+    # entry excludes nobody (ACTIONS_APP_ID), and `lanes` is the fleet's
+    # one gate over the repository's CI, so it is a leftover from before
+    # `lanes` -- `build (ubuntu-latest)`, say -- and removing it by hand on
+    # every repository is the per-repository work SPEC rules out. Never in
+    # the write that first requires `lanes`: until `lanes` is a standing
+    # requirement nothing has shown it gates anything here.
+    #
+    # An existing `lanes` requirement always survives this write -- asked
+    # for, deferred (which never loosens a standing one) or kept beyond the
+    # asked-for set -- so it standing today is the whole condition (Codex,
+    # mikelward/repo#118).
+    lanes_stands = drop_leftovers and LANES_CHECK in existing_contexts
     for c in checks_kept:
-        wanted_contexts.extend(have_entries[c])
+        wanted_contexts.extend(
+            h
+            for h in have_entries[c]
+            if not (
+                lanes_stands
+                and h.get("integration_id") == ACTIONS_APP_ID
+                and c not in ACTIONS_PUBLISHED_CHECKS
+                and c != LANES_CHECK
+            )
+        )
+    checks_kept = [
+        c for c in checks_kept if any(h.get("context") == c for h in wanted_contexts)
+    ]
     for rule in new_rules:
         if rule.get("type") == "required_status_checks":
             rule["parameters"]["required_status_checks"] = wanted_contexts
@@ -2064,7 +2127,9 @@ def _build_update_body(repo, existing_id, checks, ruleset_name, deferred=(), def
     )
 
 
-def _plan_write(repo, existing_id, checks, ruleset_name, deferred=(), default_branch=None):
+def _plan_write(
+    repo, existing_id, checks, ruleset_name, deferred=(), default_branch=None, drop_leftovers=True
+):
     """Returns (needs_write, target_body, introduces_pr_protection,
     scope_added, checks_added, checks_kept, newly_enforced,
     checks_deferred, newly_covers_default, widening_deferred): the
@@ -2106,7 +2171,13 @@ def _plan_write(repo, existing_id, checks, ruleset_name, deferred=(), default_br
             newly_covers_default,
             widening_deferred,
         ) = _build_update_body(
-            repo, existing_id, checks, ruleset_name, deferred=deferred, default_branch=default_branch
+            repo,
+            existing_id,
+            checks,
+            ruleset_name,
+            deferred=deferred,
+            default_branch=default_branch,
+            drop_leftovers=drop_leftovers,
         )
         return (
             changed,
@@ -2341,6 +2412,7 @@ def apply_ruleset(
     quiet=False,
     advisories=True,
     record=None,
+    drop_leftovers=True,
 ):
     """Runs the whole repo-rules port against `repo`. Returns 0 on success
     (including "nothing to change" and a clean --dry-run), 1 if any step
@@ -2497,6 +2569,14 @@ def apply_ruleset(
     their 60s to 480s sleeps -- behind the call that is sleeping (Codex,
     mikelward/repo#78).
 
+    drop_leftovers: False keeps every check required from GitHub Actions
+    that `lanes` would otherwise retire (see _build_update_body). For a
+    write whose plan nobody confirms: setup_cmd's lanes binding is a
+    second write after the main one, and the main one's first requiring
+    `lanes` would otherwise make the binding the write that drops `build`
+    -- a removal no plan named (Codex, mikelward/repo#118). The main write
+    drops what its own plan named; a later run drops the rest, in its plan.
+
     quiet: suppresses the "nothing to do" no-op report (and its bypass-
     actor note) -- setup_cmd.py's real apply call passes this when the
     caller wants only what changed, not an audit trail of everything this
@@ -2571,7 +2651,9 @@ def apply_ruleset(
             checks_deferred,
             _newly_covers_default,
             widening_deferred,
-        ) = _plan_write(repo, existing, entries, ruleset_name, deferred, default_branch)
+        ) = _plan_write(
+            repo, existing, entries, ruleset_name, deferred, default_branch, drop_leftovers
+        )
     except RulesetHeld as e:
         # A person's call, not a failure of the request: said, handed back,
         # and the caller's other steps go on (SPEC.md, invariant 1).
@@ -2758,7 +2840,9 @@ def apply_ruleset(
             _fresh_checks_deferred,
             _fresh_newly_covers_default,
             _fresh_widening_deferred,
-        ) = _plan_write(repo, fresh_existing, entries, ruleset_name, deferred, default_branch)
+        ) = _plan_write(
+            repo, fresh_existing, entries, ruleset_name, deferred, default_branch, drop_leftovers
+        )
     except RulesetHeld as e:
         error(f"{repo}: {e.detail}")
         if report is not None:

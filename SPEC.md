@@ -191,7 +191,17 @@ setup`, always on unless a flag opts the repository out:
   the rest of the ruleset lands, and the run exits non-zero. The standard
   is a floor: a check the ruleset already requires beyond it stays
   required, since this tool only ever adds a requirement, and removing
-  one is a person's decision made in the ruleset by hand. The one `integration_id` that is not a binding
+  one is a person's decision made in the ruleset by hand. The one
+  exception (maintainer, 2026-12-02) is a check beyond the standard that
+  is required from GitHub Actions, on a ruleset that already requires
+  `lanes` and keeps requiring it: `lanes` is the fleet's one gate over a
+  repository's CI and the Actions entry excludes nobody, so it is a
+  leftover from before `lanes` (`build (ubuntu-latest)`, say), and the run
+  drops it and names it in the plan. Never in the write that first
+  requires `lanes`, since nothing has yet shown it gates anything there,
+  and never in the run's second write, the `lanes` App binding, whose
+  plan nobody confirms: a run that first requires `lanes` leaves the
+  leftover to the next run's plan. The one `integration_id` that is not a binding
   is GitHub Actions': every workflow in the repository posts its check
   runs as that App, a pull request's own included, so requiring a check
   FROM it excludes nobody who could already produce it. GitHub's ruleset
@@ -207,9 +217,10 @@ setup`, always on unless a flag opts the repository out:
   was. Binding the check to the App that should publish
   it REPLACES the Actions entry rather than landing beside it -- kept,
   the check would be required from both, and the App cannot satisfy the
-  Actions half. Nothing drops it on its own: that would loosen the check
-  from "Actions produced it" to "anyone did", which is the one direction
-  this tool never moves. A ruleset that does not reach the default branch
+  Actions half. Nothing loosens it on its own to an unbound entry: that
+  would turn "Actions produced it" into "anyone did". Short of a binding,
+  the one way it goes is the leftover case above, removed outright once
+  `lanes` stands. A ruleset that does not reach the default branch
   yet is widened onto it only when it carries nothing that could block a
   pull request there -- no required check, no approval requirement, no
   rule type this tool does not write: a check's history on this
