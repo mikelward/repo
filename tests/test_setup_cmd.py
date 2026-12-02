@@ -7324,6 +7324,60 @@ class LanesCredentialStepTest(unittest.TestCase):
             ],
         )
 
+    def test_an_uncredentialed_gate_does_not_hold_back_the_binding(self):
+        # The two-step migration: main publishes `lanes` as the App and
+        # still runs the old credential-less `gate` job for pull_request,
+        # and the pull request removing that job waits on the binding.
+        # Holding the binding for the job deadlocked both, and the binding
+        # is what makes the job harmless (maintainer, 2026-12-02).
+        mixed = self.PUBLISHER + """  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: mikelward/lanes@main
+        with:
+          mode: gate
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            app_id = _secret_file(tmp, "id.txt", b"12345")
+            key = _secret_file(tmp, "key.pem", b"-----BEGIN RSA PRIVATE KEY-----")
+            fake = self._publisher(mixed)
+            fake.env_secret_names = {"lanes": set(self.PAIR)}
+            fake.env_policies = {"lanes": ["main"]}
+            entries = [
+                {"context": "lanes", "integration_id": rules.ACTIONS_APP_ID},
+                {"context": "codex"},
+                {"context": "zizmor"},
+            ]
+            self._ruleset_requiring(fake, entries)
+            fake.effective_rules = [
+                {
+                    "type": "required_status_checks",
+                    "ruleset_id": 7,
+                    "parameters": {"required_status_checks": entries},
+                }
+            ]
+            fake.check_runs = {fake.default_head_sha: [("lanes", 12345), "codex", "zizmor"]}
+            fake.app_coverage = {12345: ("lanes-app", "all")}
+            code, out, err = _run(
+                fake,
+                [
+                    "--force",
+                    "--credential", f"LANES_APP_ID={app_id}",
+                    "--credential", f"LANES_APP_PRIVATE_KEY={key}",
+                    REPO,
+                ],
+            )
+        # Still reported, and still a failure for the exit status.
+        self.assertEqual(code, 1)
+        self.assertIn("runs mikelward/lanes in `gate` mode with no App credential", err)
+        checks_rule = next(
+            r for r in fake.puts[-1][1]["rules"] if r["type"] == "required_status_checks"
+        )
+        self.assertIn(
+            {"context": "lanes", "integration_id": 12345},
+            checks_rule["parameters"]["required_status_checks"],
+        )
+
     def test_no_rules_still_refuses_the_move_under_an_actions_bound_entry(self):
         # --no-rules writes no ruleset, so nothing supersedes the Actions
         # entry: switching the credential to the App leaves the branch
