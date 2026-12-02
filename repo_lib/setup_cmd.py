@@ -2350,6 +2350,9 @@ def _run(args, log=None):
                 force=args.force,
                 report=binding_report,
                 defer=defer,
+                # Never the write that drops a leftover check: the main write
+                # above does that, under the plan it showed (see apply_ruleset).
+                drop_leftovers=False,
                 advisories=False,
             )
         if bcode == 2:
@@ -3290,6 +3293,9 @@ def _run(args, log=None):
                 force=args.force,
                 report=_binding_apply_report,
                 defer=defer,
+                # Never the write that drops a leftover check: the main write
+                # above does that, under the plan it showed (see apply_ruleset).
+                drop_leftovers=False,
                 advisories=False,
             )
         # Only a clean capture yields a fingerprint to pin the deferred write
@@ -3791,6 +3797,9 @@ def _run(args, log=None):
                     skip_confirm=True,
                     expected_fingerprint=binding_apply_fingerprint,
                     defer=defer,
+                    # Never the write that drops a leftover check: the main write
+                    # above does that, under the plan it showed (see apply_ruleset).
+                    drop_leftovers=False,
                 )
                 != 0
             ):

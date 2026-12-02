@@ -319,7 +319,9 @@ a pull request is editable by anyone at any moment. So a gap containing
 until the pull request has merged, and a gap of only `AGENTS.md` defers
 nothing. A check the ruleset already requires is never dropped -- not by a
 deferral, and not by its absence from the standard: the standard is a
-floor, and this tool only adds requirements. Where the branch ALREADY requires a check
+floor, and this tool only adds requirements. The one exception is a
+leftover required from GitHub Actions on a ruleset that already requires
+`lanes` (SPEC.md, *The standard*), which the run drops and names. Where the branch ALREADY requires a check
 whose publisher is one of the missing files, the repository is wedged
 before this tool arrives -- nothing can merge -- and `repo setup` says
 so rather than leaving it to be discovered. This is what makes `repo setup --force`
