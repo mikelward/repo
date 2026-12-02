@@ -506,6 +506,13 @@ class CredentialsPlan:
     # LANES_APP_ID credential value), so the ruleset step can require the check
     # from that App rather than any producer of the name.
     lanes_binding: Optional[int] = None
+    # Findings in `unfixed` that do not stop the `lanes` binding: a
+    # credential-less `gate` step is fixed BY the binding (once `lanes` is
+    # required from the App, that step's ambient check-run no longer
+    # satisfies it), so holding the binding for it deadlocked the two-step
+    # migration -- the pull request dropping the step waits on the binding,
+    # and the binding waited on the step being gone (maintainer, 2026-12-02).
+    binding_safe: list = field(default_factory=list)
 
 
 def _move_signature(move):
@@ -1340,12 +1347,14 @@ def _plan_credentials(repo, specs, rotate=False):
             + (f"; {', '.join(stays)} stays a repository secret until then" if stays else "")
         )
     if on_default(publishers) and rested_state["ambient gate"]:
-        plan.unfixed.append(
+        ambient = (
             f"{label}: {credentials.workflow_labels(list(rested_state['ambient gate']))} runs "
             f"{action} in `gate` mode with no App credential, so the required `{label}` status it "
             f"posts is the ambient check-run a pull request's own workflow produces -- hand that "
             f"step the pair too (mikelward/lanes's README, \"Trusted publishing\")"
         )
+        plan.unfixed.append(ambient)
+        plan.binding_safe.append(ambient)
     if on_default(publishers) and not rested_state["status publishers"]:
         # The pair reaches only `classify` steps: the generated lane has
         # its credential, and the required `lanes` status is still posted
@@ -3674,7 +3683,10 @@ def _run(args, log=None):
 
     for reason in credentials_plan.unfixed:
         error(f"not fixed: {reason}")
-        failed.append(f"credential:{reason.split(':', 1)[0]}")
+        # Still a failure for the run's exit status, under a tag the
+        # binding step does not read (see CredentialsPlan.binding_safe).
+        suffix = ":ambient-gate" if reason in credentials_plan.binding_safe else ""
+        failed.append(f"credential:{reason.split(':', 1)[0]}{suffix}")
     if not show_plan:
         # A supplied --credential this run did nothing with -- never
         # gated behind quiet mode; see CredentialsPlan.always_report.
