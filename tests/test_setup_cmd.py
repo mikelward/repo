@@ -4913,6 +4913,15 @@ class UpdatePlanTest(unittest.TestCase):
             f"HEADS UP: 'lanes' is required from App {rules.ACTIONS_APP_ID}", out + err
         )
 
+    def test_an_actions_bound_lanes_is_cleared_by_a_rerun_not_by_hand(self):
+        # A fleet of repositories is converged by rerunning the loop, never
+        # by editing each ruleset (maintainer, 2026-12-02): the line for
+        # `lanes` says so, and the generic one still offers the hand edit.
+        lanes, codex = rules.ambient_binding_lines(["lanes", "codex"])
+        self.assertIn("run this again", lanes)
+        self.assertNotIn("by hand", lanes)
+        self.assertIn("by hand", codex)
+
     def test_a_quiet_run_still_says_a_check_is_bound_to_github_actions(self):
         # The steady state of a repository this is true of: nothing to
         # confirm, nothing to change, so the plan is never shown -- and a
