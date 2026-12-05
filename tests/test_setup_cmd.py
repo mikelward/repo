@@ -1722,7 +1722,7 @@ class SetupCmdTest(unittest.TestCase):
         self.assertIn("required_linear_history", types)
         self.assertIn("non_fast_forward", types)
         self.assertIn("deletion", types)
-        self.assertIn(f"{REPO}: created ruleset", out)
+        self.assertIn(f"{REPO}: created ruleset 'main' on main and master;", out)
 
     def test_default_checks_used_when_no_rule_given(self):
         fake = FakeGh()
@@ -3326,11 +3326,15 @@ class SetupCmdTest(unittest.TestCase):
         fake = FakeGh()
         fake.default_branch = "master"
         fake.check_runs = {fake.default_head_sha: ["lanes"]}
-        code, _, err = _run(fake, ["--force", "--no-bootstrap", "--rule", "lanes", REPO])
+        code, out, err = _run(fake, ["--force", "--no-bootstrap", "--rule", "lanes", REPO])
         self.assertEqual(code, 0, err)
         self.assertNotIn("beside its default branch", err)
         self.assertNotIn("held for a person", err)
         self.assertIn(["api", f"repos/{REPO}/git/ref/heads/main"], fake.calls)
+        # Each branch named once: master is both the default and the literal.
+        out_err = out + err
+        self.assertIn(f"{REPO}: created ruleset 'main' on master and main;", out_err)
+        self.assertNotIn("master, main and master", out_err)
 
     def test_sibling_branch_check_failure_fails_the_ruleset_step_only(self):
         # The advisory check says it could not tell and goes on; the
@@ -7353,6 +7357,13 @@ class LanesCredentialStepTest(unittest.TestCase):
                 {"context": "zizmor"},
             ],
         )
+        # The binding write says what it changed, so it does not read as a
+        # repeat of the ruleset step's own line.
+        self.assertIn(
+            f"{REPO}: updated ruleset 'main' (its scope is unchanged); newly requires "
+            "lanes (App 12345); required checks: lanes, codex, zizmor",
+            out,
+        )
 
     def test_an_unreadable_vercel_read_does_not_hold_back_the_binding(self):
         # The Vercel read failing holds back that addition alone: the run
@@ -9346,9 +9357,11 @@ class CredentialsStepTest(unittest.TestCase):
                 fake, ["--no-rules", "--credential", f"NPM_UPDATE_PAT={path}", REPO], isatty=False
             )
         self.assertEqual(code, 0, err)
+        # Named with the repository: a loop over many repositories otherwise
+        # printed lines nobody could place.
         self.assertIn(
-            "npm-update: NPM_UPDATE_PAT not set -- no workflow here calls mikelward/npm-update, "
-            "so nothing uses it",
+            f"{REPO}: npm-update: NPM_UPDATE_PAT not set -- no workflow here calls "
+            "mikelward/npm-update, so nothing uses it",
             out + err,
         )
         self.assertEqual(fake.written_secrets, [])

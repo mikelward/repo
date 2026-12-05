@@ -106,6 +106,13 @@ _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 # leave stranded.
 _HARDENED_INCLUDE = ["~DEFAULT_BRANCH", "refs/heads/main", "refs/heads/master"]
 
+
+def _created_scope(default_branch):
+    """The branches a created ruleset covers, each named once: the default
+    branch, then whichever of main and master it is not."""
+    names = [default_branch] + [b for b in ("main", "master") if b != default_branch]
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
 # Shared with setup_cmd.py, which greps for it in a preview call's captured
 # stdout to tell "nothing to write" apart from a real plan -- a module-
 # level constant rather than a string duplicated (and driftable) in two
@@ -2247,6 +2254,19 @@ def _scope_result(scope_added):
     return "now also targeting " + ", ".join(scope_added)
 
 
+def _update_changes(checks_added, binding, newly_enforced):
+    """What a completed update changed beyond its scope, for the success
+    line: the checks it newly requires (naming the App a check is now bound
+    to) and the protections it adds."""
+    changes = []
+    if checks_added:
+        changes.append(
+            "newly requires "
+            + ", ".join(_context_label(c, binding.get(c)) for c in checks_added)
+        )
+    return changes + list(newly_enforced or [])
+
+
 def _deferred_lines(deferred):
     """One line per check a write leaves for a later run, with its reason
     -- the same words in the plan, in the log and beside the write, since
@@ -2297,7 +2317,7 @@ def _describe_plan(
         lines.append(f"{repo}: would update ruleset '{ruleset_name}' (id {existing_id})")
         lines.append(_scope_line(scope_added))
     else:
-        lines.append(f"{repo}: would create ruleset '{ruleset_name}' on {default_branch}, main and master")
+        lines.append(f"{repo}: would create ruleset '{ruleset_name}' on {_created_scope(default_branch)}")
     if needs_write and newly_enforced is None:
         # A create: all of it is new, so listing it is the change.
         lines += _enforced_lines((target_body or {}).get("rules"))
@@ -2836,7 +2856,7 @@ def apply_ruleset(
             fresh_scope_added,
             fresh_checks_added,
             _fresh_checks_kept,
-            _fresh_newly_enforced,
+            fresh_newly_enforced,
             _fresh_checks_deferred,
             _fresh_newly_covers_default,
             _fresh_widening_deferred,
@@ -2937,9 +2957,15 @@ def apply_ruleset(
                 f"and any other rules are unchanged); required checks: {required_now}"
             )
         else:
+            # What this write changed, not only the state it left: a run that
+            # writes 'main' twice (its checks, then the lanes App binding)
+            # otherwise printed two identical lines.
+            changed = _update_changes(
+                fresh_checks_added, _binding_map(fresh_target_body), fresh_newly_enforced
+            )
             print(
-                f"{repo}: updated ruleset '{ruleset_name}' ({_scope_result(fresh_scope_added)}); "
-                f"required checks: {required_now}"
+                f"{repo}: updated ruleset '{ruleset_name}' ({_scope_result(fresh_scope_added)})"
+                f"{''.join(f'; {c}' for c in changed)}; required checks: {required_now}"
             )
     else:
         try:
@@ -2951,7 +2977,7 @@ def apply_ruleset(
             error_lines(f"could not create ruleset '{ruleset_name}' on {repo}:", e.stderr)
             return 1
         print(
-            f"{repo}: created ruleset '{ruleset_name}' on {default_branch}, main and master; "
+            f"{repo}: created ruleset '{ruleset_name}' on {_created_scope(default_branch)}; "
             f"required checks: {required_now}"
         )
     # What a later run will add, said beside the write it was left out of

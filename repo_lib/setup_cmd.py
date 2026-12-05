@@ -3699,7 +3699,7 @@ def _run(args, log=None):
         # Skipped when show_plan already printed all of credentials_plan
         # .lines (a superset), so this doesn't double it.
         for line in credentials_plan.always_report:
-            info(line)
+            info(f"{repo}: {line}")
     if credentials_plan.failed:
         # The read failure is in credentials_plan.lines -- shown already
         # if show_plan printed the combined plan above, but quiet mode
@@ -3711,7 +3711,7 @@ def _run(args, log=None):
         # step could not get.
         if not show_plan:
             for line in credentials_plan.lines:
-                error(line)
+                error(f"{repo}: {line}")
         failed.append("credentials")
 
     # The lanes App binding: a SECOND ruleset write, now that this run's
