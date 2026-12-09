@@ -167,13 +167,15 @@ setup`, always on unless a flag opts the repository out:
 
 - **The scaffold**: codex-review's three workflow files at the current
   template, `zizmor.yml` and its `.github/zizmor.yml` policy, a `ci.yml`
-  running lanes' classify/gate pair with `.github/lanes.conf`, and
-  `AGENTS.md` with a `CLAUDE.md` that imports it. `--no-bootstrap` opts
-  out. The hub, `mikelward/codex-review` itself, takes two of the three:
-  it deliberately has no `codex-review-check.yml` caller, which would
-  name the checker at `@main` -- the released one, not the one a pull
-  request there is changing -- so its CI runs the checker directly and
-  its own suite fails while the caller is present.
+  running lanes' classify/gate pair with `.github/lanes.conf`,
+  `auto-assign-issues.yml` (assigns newly opened unassigned issues to the
+  repository owner so issue notifications still arrive when the repository
+  is unwatched), and `AGENTS.md` with a `CLAUDE.md` that imports it.
+  `--no-bootstrap` opts out. The hub, `mikelward/codex-review` itself,
+  takes two of the three: it deliberately has no `codex-review-check.yml`
+  caller, which would name the checker at `@main` -- the released one, not
+  the one a pull request there is changing -- so its CI runs the checker
+  directly and its own suite fails while the caller is present.
 - **One branch ruleset named `main`**, targeting `~DEFAULT_BRANCH`,
   `refs/heads/main` and `refs/heads/master`: pull requests required,
   rebase the only merge method, conversation resolution required, linear
@@ -283,6 +285,17 @@ setup`, always on unless a flag opts the repository out:
   indistinguishable from a repository already in the end state, and a
   run that called it converged would be claiming a boundary nobody
   checked.
+- **Watch subscription set to participating and `@mentions` only.**
+  Deleting the repository-wide subscription (`DELETE /repos/{owner}/{repo}/subscription`)
+  stops pull request noise while keeping `@mentions` and assigned threads;
+  paired with `auto-assign-issues.yml`, every new issue still emails.
+  Because GitHub runs `issues` workflows only from the default branch,
+  unsubscribing is deferred until `.github/workflows/auto-assign-issues.yml`
+  is verified on the default branch (including when `--no-bootstrap` is
+  given, bootstrap fails, or the scaffold pull request has not yet merged).
+  A `404` on `GET /repos/{owner}/{repo}/subscription` is the end state; any
+  other read failure (such as a token lacking the `notifications` scope)
+  fails this step alone.
 - **The GitHub Apps** named with `--app` installed on the repository.
 
 ## The ladder

@@ -1626,6 +1626,57 @@ def _plan_pull_request_creation_policy(repo):
     ]
 
 
+def _plan_watch_subscription(repo):
+    """Whether the authenticated user is watching only participating/@mentions:
+    ("unsubscribed" | "unsubscribe" | "error", the plan lines). Deleting the
+    repository-wide subscription stops pull request noise while keeping
+    @mentions and assigned threads (paired with auto-assign-issues.yml so every
+    new issue still emails). A 404 on GET /repos/{repo}/subscription is the
+    converged state."""
+    ok, output = gh.try_run(["api", f"repos/{repo}/subscription"])
+    if not ok:
+        if "404" in output or "Not Found" in output:
+            return "unsubscribed", ["already participating and @mentions only"]
+        lines = [f"could not read watch subscription on {repo}:"]
+        lines += [f"  {line}" for line in output.splitlines()]
+        if "403" in output or "notifications" in output.lower():
+            lines.append("  hint: run `gh auth refresh -s notifications`")
+        return "error", lines
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return "error", [
+            f"could not parse watch subscription on {repo}: unexpected response"
+        ]
+    if data.get("subscribed") is True:
+        return "unsubscribe", [
+            "unsubscribe from all activity (keep participating and @mentions only)"
+        ]
+    if data.get("ignored") is True:
+        return "unsubscribe", [
+            "stop ignoring notifications (keep participating and @mentions only)"
+        ]
+    return "unsubscribed", ["already participating and @mentions only"]
+
+
+_AUTO_ASSIGN_WORKFLOW_PATH = ".github/workflows/auto-assign-issues.yml"
+
+
+def _auto_assign_workflow_on_default_branch(repo, bootstrap_plan, no_bootstrap):
+    """Whether `.github/workflows/auto-assign-issues.yml` is already live on
+    `repo`'s default branch (True, False, or None if unreadable). GitHub only
+    runs `issues` workflows from the default branch, so unsubscribing before it
+    lands would drop new-issue notifications with no way to recover them."""
+    if not no_bootstrap and bootstrap_plan is not None and not bootstrap_plan.error:
+        return _AUTO_ASSIGN_WORKFLOW_PATH not in bootstrap_plan.missing
+    ok, output = gh.try_run(["api", f"repos/{repo}/contents/{_AUTO_ASSIGN_WORKFLOW_PATH}"])
+    if ok:
+        return True
+    if "404" in output or "Not Found" in output:
+        return False
+    return None
+
+
 def _reject_fleet_credentials_under_secret(secret_specs):
     """A fleet credential has one place, and --credential is the flag that
     puts it there; a --secret naming one is refused whatever scope it
@@ -2041,6 +2092,8 @@ def _run(args, log=None):
     delete_branch_state, delete_branch_lines = _plan_delete_branch_on_merge(repo)
     _progress(args, f"{repo}: checking who may open a pull request")
     pr_policy_state, pr_policy_lines = _plan_pull_request_creation_policy(repo)
+    _progress(args, f"{repo}: checking watch subscription")
+    watch_state, watch_lines = _plan_watch_subscription(repo)
     # Like the three settings above, nothing waits on it and it gates
     # nothing, so it lands on the first run. A ruleset, so --no-rules skips
     # it with the branch's.
@@ -2075,6 +2128,22 @@ def _run(args, log=None):
         and not bootstrap_plan.changes
         and not bootstrap_plan.leftover_pull_requests
     )
+    if watch_state == "unsubscribe":
+        has_auto_assign = _auto_assign_workflow_on_default_branch(
+            repo, bootstrap_plan, args.no_bootstrap
+        )
+        if has_auto_assign is False:
+            watch_state = "deferred"
+            watch_lines = [
+                f"deferred: waiting for {_AUTO_ASSIGN_WORKFLOW_PATH} to land on the "
+                "default branch before unsubscribing"
+            ]
+        elif has_auto_assign is None:
+            watch_state = "error"
+            watch_lines = [
+                f"could not verify whether {_AUTO_ASSIGN_WORKFLOW_PATH} is on "
+                f"{repo}'s default branch; refusing to unsubscribe"
+            ]
 
     # Independent of every step below and of --no-rules/--dry-run: a real
     # branch named main or master beside the default is worth flagging on
@@ -2164,6 +2233,7 @@ def _run(args, log=None):
         and auto_merge_state == "allowed"
         and delete_branch_state == "allowed"
         and pr_policy_state == "restricted"
+        and watch_state == "unsubscribed"
         and event_plan.state in ("allowed", "private")
         and bootstrap_idle
     )
@@ -2735,6 +2805,9 @@ def _run(args, log=None):
         if full or pr_policy_state != "restricted":
             lines.append("  pull request creation:")
             lines += [f"    {line}" for line in pr_policy_lines]
+        if full or watch_state != "unsubscribed":
+            lines.append("  watch subscription:")
+            lines += [f"    {line}" for line in watch_lines]
         if tag_plan is not None and (full or tag_plan.state != "protected"):
             lines.append("  release tags:")
             lines += [f"    {line}" for line in tag_plan.lines]
@@ -2768,6 +2841,7 @@ def _run(args, log=None):
             or auto_merge_state == "error"
             or delete_branch_state == "error"
             or pr_policy_state == "error"
+            or watch_state == "error"
             or (tag_plan is not None and tag_plan.state == "error")
             or event_plan.state == "error"
             or (bootstrap_plan is not None and bootstrap_plan.error)
@@ -2855,6 +2929,7 @@ def _run(args, log=None):
         or auto_merge_state == "enable"
         or delete_branch_state == "enable"
         or pr_policy_state == "restrict"
+        or watch_state == "unsubscribe"
         or (tag_plan is not None and tag_plan.state in ("create", "update"))
         or event_plan.state in ("create", "update")
         or (
@@ -3865,6 +3940,24 @@ def _run(args, log=None):
             for line in pr_policy_lines:
                 error(line)
         failed.append("pull-request-creation")
+
+    if watch_state == "unsubscribe":
+        try:
+            gh.run(["api", "--method", "DELETE", f"repos/{repo}/subscription"])
+        except gh.GhError as e:
+            error_lines(f"could not update watch subscription on {repo}:", e.stderr)
+            failed.append("watch-subscription")
+        else:
+            print(f"{repo}: set watch subscription to participating and @mentions only")
+    elif watch_state == "deferred":
+        if not show_plan:
+            for line in watch_lines:
+                print(f"{repo}: watch subscription {line}")
+    elif watch_state == "error":
+        if not show_plan:
+            for line in watch_lines:
+                error(line)
+        failed.append("watch-subscription")
 
     if tag_plan is not None and tag_plan.state in ("create", "update"):
         tag_done, tag_lines = tag_rules.apply(repo, tag_plan)

@@ -31,7 +31,7 @@ FAKE_CONVENTIONS = "# Coding\n\n- Fake shared conventions.\n"
 # codex-review's three templates + zizmor.yml + the two generated policy
 # files + ci.yml + AGENTS.md and CLAUDE.md -- see
 # scaffold.build_scaffold_files.
-EXPECTED_SCAFFOLD_FILE_COUNT = len(scaffold.TEMPLATE_FILES) + 6
+EXPECTED_SCAFFOLD_FILE_COUNT = len(scaffold.TEMPLATE_FILES) + 7
 
 
 class FakeGh:
@@ -420,6 +420,7 @@ class ScaffoldFlagTest(unittest.TestCase):
                 ".github/workflows/zizmor.yml",
                 ".github/zizmor.yml",
                 ".github/lanes.conf",
+                ".github/workflows/auto-assign-issues.yml",
                 ".github/workflows/ci.yml",
                 "AGENTS.md",
                 "CLAUDE.md",
