@@ -409,6 +409,39 @@ prefixes docs todo
 lint-title no
 """
 
+_AUTO_ASSIGN_ISSUES_YML = """\
+# Assigns the repository owner to every newly opened unassigned issue so GitHub
+# delivers Participating/@mentions email notifications even when the repository
+# watch state is set to Participating & @mentions (UNSUBSCRIBED).
+#
+# Safe on public repositories: checks out no code, passes all event fields via
+# env, and holds only `issues: write` on the scoped `GITHUB_TOKEN`.
+name: auto-assign-issues
+
+on:
+  issues:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  assign:
+    name: Assign repository owner
+    if: github.event.issue.assignee == null
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Assign repository owner
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: gh issue edit "$ISSUE" --repo "$REPO" --add-assignee "$OWNER"
+"""
+
 _CI_YML = """\
 name: ci
 
@@ -656,6 +689,7 @@ def build_scaffold_files(default_branch, repo):
 
     files[".github/zizmor.yml"] = _ZIZMOR_POLICY
     files[".github/lanes.conf"] = _LANES_CONF
+    files[".github/workflows/auto-assign-issues.yml"] = _AUTO_ASSIGN_ISSUES_YML
     # Quoted for the same reason _branches_line quotes its own
     # replacement: a default branch name can contain YAML flow-syntax
     # characters a bare scalar would misparse.

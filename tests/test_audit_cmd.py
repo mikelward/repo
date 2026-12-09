@@ -115,6 +115,8 @@ class FakeGh:
         self.delete_branch_on_merge_fails = None  # gh stderr text, or None
         self.pull_request_creation_policy = "collaborators_only"
         self.pull_request_creation_policy_fails = None  # gh stderr text, or None
+        self.watch_subscription = None  # None (404), "subscribed", "ignored", or raw string
+        self.watch_subscription_fails = None  # gh stderr text, or None
         self.effective_rules = list(DEFAULT_EFFECTIVE_RULES)
         self.effective_rules_fails = None  # gh stderr text, or None
         # None means "one page" (self.effective_rules as a whole). Set to a
@@ -458,6 +460,16 @@ class FakeGh:
         self.calls.append(list(args))
         assert args[0] == "api", args
         endpoint = args[1]
+        if endpoint.endswith("/subscription") and endpoint.startswith("repos/"):
+            if self.watch_subscription_fails is not None:
+                return False, self.watch_subscription_fails
+            if self.watch_subscription is None:
+                return False, "gh: HTTP 404: Not Found\n"
+            if self.watch_subscription == "subscribed":
+                return True, json.dumps({"subscribed": True, "ignored": False}) + "\n"
+            if self.watch_subscription == "ignored":
+                return True, json.dumps({"subscribed": False, "ignored": True}) + "\n"
+            return True, str(self.watch_subscription) + "\n"
         m = _SIBLING_REF_RE.match(endpoint)
         if m and m.group(2) != self.default_branch:
             if self.sibling_error:
@@ -2094,6 +2106,42 @@ class PullRequestCreationPolicyAuditTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(f"could not read who may open a pull request on {REPO}:", err)
         self.assertNotIn("may open a pull request", out)
+
+
+class WatchSubscriptionAuditTest(unittest.TestCase):
+    def test_unsubscribed_is_ok(self):
+        code, out, err = _run(FakeGh(), [REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn("[ok] watch subscription is participating and @mentions only", out)
+
+    def test_subscribed_to_all_activity_is_a_fix(self):
+        fake = FakeGh()
+        fake.watch_subscription = "subscribed"
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            f"[FIX] watching all activity on {REPO}; `repo setup {REPO}` unsubscribes "
+            "to participating and @mentions only",
+            out,
+        )
+
+    def test_ignoring_notifications_is_a_fix(self):
+        fake = FakeGh()
+        fake.watch_subscription = "ignored"
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            f"[FIX] ignoring all notifications on {REPO}; `repo setup {REPO}` switches "
+            "to participating and @mentions only",
+            out,
+        )
+
+    def test_failed_watch_subscription_read_exits_1(self):
+        fake = FakeGh()
+        fake.watch_subscription_fails = "gh: HTTP 403: forbidden\n"
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 1)
+        self.assertIn(f"could not read watch subscription on {REPO}:", err)
 
 
 class PullRequestTargetAuditTest(unittest.TestCase):

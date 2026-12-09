@@ -102,6 +102,7 @@ _SCAFFOLD_CONTENTS_PUT_RE = re.compile(r"^repos/([^/]+/[^/]+)/contents/(.+)$")
 # adds when it covers the whole gap.
 _SCAFFOLD_PATHS = (
     ".github/lanes.conf",
+    ".github/workflows/auto-assign-issues.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/codex-review-check.yml",
     ".github/workflows/codex-review-listener.yml",
@@ -221,6 +222,10 @@ class FakeGh:
         self.fail_delete_branch_on_merge = False
         self.pull_request_creation_policy = "collaborators_only"
         self.fail_pull_request_creation_policy = False
+        self.watch_subscription = None  # None (404), "subscribed", "ignored", or raw string
+        self.fail_watch_subscription = False
+        self.fail_delete_watch_subscription = False
+        self.watch_subscription_deletes = []
         self.patches = []
         self.patch_fails = False
         self.branch_count = "1"
@@ -762,6 +767,33 @@ class FakeGh:
             if self.fail_delete_branch_on_merge or self.repo_missing:
                 raise gh.GhError("gh: HTTP 404: Not Found\n")
             return self.delete_branch_on_merge + "\n"
+        if endpoint == f"repos/{REPO}/contents/.github/workflows/auto-assign-issues.yml" and method is None:
+            present = (
+                self._all_scaffold_paths()
+                if self.bootstrap_existing_paths is None
+                else self.bootstrap_existing_paths
+            )
+            if ".github/workflows/auto-assign-issues.yml" in present:
+                return json.dumps({"name": "auto-assign-issues.yml"}) + "\n"
+            raise gh.GhError("gh: HTTP 404: Not Found\n")
+
+        if endpoint.endswith("/subscription") and endpoint.startswith("repos/"):
+            if method == "DELETE":
+                if self.fail_delete_watch_subscription:
+                    raise gh.GhError("gh: HTTP 403: Resource not accessible\n")
+                self.watch_subscription_deletes.append(endpoint)
+                self.watch_subscription = None
+                return ""
+            if self.fail_watch_subscription:
+                raise gh.GhError("gh: HTTP 403: Resource not accessible by integration\n")
+            if self.watch_subscription is None:
+                raise gh.GhError("gh: HTTP 404: Not Found\n")
+            if self.watch_subscription == "subscribed":
+                return json.dumps({"subscribed": True, "ignored": False}) + "\n"
+            if self.watch_subscription == "ignored":
+                return json.dumps({"subscribed": False, "ignored": True}) + "\n"
+            return str(self.watch_subscription) + "\n"
+
         if m and jq == ".pull_request_creation_policy":
             if self.fail_pull_request_creation_policy or self.repo_missing:
                 raise gh.GhError("gh: HTTP 404: Not Found\n")
@@ -1361,6 +1393,7 @@ class FakeGh:
             ".github/workflows/zizmor.yml",
             ".github/zizmor.yml",
             ".github/lanes.conf",
+            ".github/workflows/auto-assign-issues.yml",
             ".github/workflows/ci.yml",
             "AGENTS.md",
             "CLAUDE.md",
@@ -6159,7 +6192,7 @@ class LanesCredentialStepTest(unittest.TestCase):
                 ],
             )
         self.assertEqual(code, 0, err)
-        self.assertIn(f"{REPO}: added 9 fleet CI scaffold file(s)", out)
+        self.assertIn(f"{REPO}: added 10 fleet CI scaffold file(s)", out)
         self.assertNotIn("changed since the plan was built", err)
         self.assertEqual(
             [w[:3] for w in fake.written_secrets],
@@ -10243,6 +10276,78 @@ class PullRequestCreationPolicyStepTest(unittest.TestCase):
         self.assertEqual(fake.patches, [])
         self.assertEqual(fake.written_secrets, [("TOKEN", REPO, "lanes", b"sekrit")])
 
+    def test_watch_subscription_unsubscribes_all_activity(self):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        fake.watch_subscription = "subscribed"
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.watch_subscription_deletes, [f"repos/{REPO}/subscription"])
+        self.assertIn(
+            f"{REPO}: set watch subscription to participating and @mentions only", out
+        )
+
+    def test_watch_subscription_stops_ignoring(self):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        fake.watch_subscription = "ignored"
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.watch_subscription_deletes, [f"repos/{REPO}/subscription"])
+
+    def test_watch_subscription_dry_run_does_not_delete(self):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        fake.watch_subscription = "subscribed"
+        code, out, err = _run(fake, ["--dry-run", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn("  watch subscription:\n    unsubscribe from all activity", out)
+        self.assertEqual(fake.watch_subscription_deletes, [])
+
+    def test_watch_subscription_403_fails_step_alone_with_hint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _secret_file(tmp, "value.txt")
+            fake = FakeGh()
+            fake.workflow_files = ["ci.yml"]
+            fake.fail_watch_subscription = True
+            code, out, err = _run(
+                fake, ["--force", "--no-rules", "--secret", f"TOKEN@lanes={path}", REPO]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("gh auth refresh -s notifications", err)
+        self.assertIn("failed on: watch-subscription", err)
+        self.assertEqual(fake.written_secrets, [("TOKEN", REPO, "lanes", b"sekrit")])
+
+    def test_watch_subscription_defers_while_auto_assign_missing_from_default_branch(self):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        fake.watch_subscription = "subscribed"
+        fake.bootstrap_existing_paths = (
+            fake._all_scaffold_paths() - {".github/workflows/auto-assign-issues.yml"}
+        )
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.watch_subscription_deletes, [])
+        self.assertIn("deferred: waiting for .github/workflows/auto-assign-issues.yml", out)
+
+    def test_watch_subscription_defers_under_no_bootstrap_when_workflow_absent(self):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        fake.watch_subscription = "subscribed"
+        fake.bootstrap_existing_paths = set()
+        code, out, err = _run(fake, ["--force", "--no-rules", "--no-bootstrap", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.watch_subscription_deletes, [])
+        self.assertIn("deferred: waiting for .github/workflows/auto-assign-issues.yml", out)
+
+    def test_watch_subscription_unsubscribes_under_no_bootstrap_when_workflow_present(self):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        fake.watch_subscription = "subscribed"
+        code, out, err = _run(fake, ["--force", "--no-rules", "--no-bootstrap", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.watch_subscription_deletes, [f"repos/{REPO}/subscription"])
+
     def test_a_value_this_tool_does_not_know_is_an_error_not_a_pass(self):
         # The one failure worth a test of its own: an unrecognized value
         # reads exactly like a correctly restricted repository, so
@@ -10698,17 +10803,17 @@ class BootstrapStepTest(unittest.TestCase):
         self.assertIn("add .github/workflows/ci.yml", out)
         self.assertNotIn("add .github/workflows/codex-review-listener.yml", out)
         self.assertNotIn("add .github/lanes.conf", out)
-        self.assertIn("open a pull request writing 7 file(s) (add missing fleet ci scaffold files):", out)
+        self.assertIn("open a pull request writing 8 file(s) (add missing fleet ci scaffold files):", out)
         self.assertIn("already present, untouched: 2 file(s)", out)
 
         code, out, err = _run(fake, ["--force", "--no-rules", REPO])
         self.assertEqual(code, 0, err)
-        self.assertIn(f"{REPO}: opened pull request #42 writing 7 fleet CI scaffold file(s)", out)
+        self.assertIn(f"{REPO}: opened pull request #42 writing 8 fleet CI scaffold file(s)", out)
         self.assertIn("https://github.com/owner/repo/pull/42", out)
         blob_paths = {body["encoding"] for _args, body in fake.posts if "encoding" in body}
         self.assertEqual(blob_paths, {"utf-8"})
         blob_posts = [body for _args, body in fake.posts if "encoding" in body]
-        self.assertEqual(len(blob_posts), 7)  # one blob per missing file, none for the two present
+        self.assertEqual(len(blob_posts), 8)  # one blob per missing file, none for the two present
         tree_posts = [body for _args, body in fake.posts if "base_tree" in body]
         self.assertEqual(len(tree_posts), 1)
         self.assertEqual(tree_posts[0]["base_tree"], fake.bootstrap_tree_sha)
@@ -10719,6 +10824,7 @@ class BootstrapStepTest(unittest.TestCase):
                 ".github/workflows/codex-review-check.yml",
                 ".github/workflows/zizmor.yml",
                 ".github/zizmor.yml",
+                ".github/workflows/auto-assign-issues.yml",
                 ".github/workflows/ci.yml",
                 "AGENTS.md",
                 "CLAUDE.md",
@@ -11732,8 +11838,8 @@ class BootstrapStepTest(unittest.TestCase):
         fake.token_scopes = ("gist", "read:org", "repo")
         code, out, err = _run(fake, ["--no-rules", "--force", REPO])
         self.assertEqual(code, 1)
-        self.assertIn("5 file(s) under .github/workflows/", err)
-        self.assertNotIn("6 file(s)", err)
+        self.assertIn("6 file(s) under .github/workflows/", err)
+        self.assertNotIn("7 file(s)", err)
 
     def test_unknown_token_scopes_do_not_block_the_gap_fill(self):
         # A fine-grained PAT or GitHub App token carries no OAuth scopes
@@ -12240,7 +12346,7 @@ class BootstrapStepTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertNotIn("SKIPPED", out)
         self.assertIn("'lanes' waits for .github/workflows/ci.yml", out)
-        self.assertIn("open a pull request writing 9 file(s)", out)  # bootstrap's own plan still shown
+        self.assertIn("open a pull request writing 10 file(s)", out)  # bootstrap's own plan still shown
         self.assertEqual(fake.posts, [])  # dry run: no writes at all regardless
 
     def test_dry_run_does_not_claim_the_skip_where_protection_already_exists(self):
@@ -12344,7 +12450,7 @@ class BootstrapStepTest(unittest.TestCase):
         fake.bootstrap_ref_missing = True
         code, out, err = _run(fake, ["--force", "--no-rules", REPO])
         self.assertEqual(code, 0, err)
-        self.assertIn(f"{REPO}: added 9 fleet CI scaffold file(s)", out)
+        self.assertIn(f"{REPO}: added 10 fleet CI scaffold file(s)", out)
         self.assertEqual(len(fake.puts), 1)  # the Contents-API bootstrap write
         self.assertEqual(fake.puts[0][1]["branch"], "main")
 
@@ -12361,7 +12467,7 @@ class BootstrapStepTest(unittest.TestCase):
         fake.bootstrap_ref_empty_409 = True
         code, out, err = _run(fake, ["--force", "--no-rules", REPO])
         self.assertEqual(code, 0, err)
-        self.assertIn(f"{REPO}: added 9 fleet CI scaffold file(s)", out)
+        self.assertIn(f"{REPO}: added 10 fleet CI scaffold file(s)", out)
         self.assertEqual(len(fake.puts), 1)  # the Contents-API bootstrap write
         self.assertEqual(fake.puts[0][1]["branch"], "main")
 
@@ -12476,7 +12582,7 @@ class BootstrapStepTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("pull request #11 is carrying the scaffold", out)
         self.assertIn("pull request #11 waits: 'zizmor' has not succeeded as a run of its own workflow from it yet", out)
-        self.assertIn("still absent from the default branch: 9 file(s)", out)
+        self.assertIn("still absent from the default branch: 10 file(s)", out)
         self.assertNotIn("open a pull request writing", out)
 
         code, out, err = _run(fake, ["--no-rules", REPO])  # no --force, no terminal
@@ -12550,7 +12656,7 @@ class BootstrapStepTest(unittest.TestCase):
         with patch("builtins.input", return_value="y"):
             code, out, err = _run(fake, ["--no-rules", REPO], isatty=True)
         self.assertEqual(code, 0, err)
-        self.assertIn("open a pull request writing 9 file(s)", err)  # what the plan showed
+        self.assertIn("open a pull request writing 10 file(s)", err)  # what the plan showed
         self.assertIn("pull request #12 waits", err)
         self.assertEqual(fake.created_refs, [])
         self.assertEqual(fake.created_pulls, [])
@@ -12668,6 +12774,7 @@ class BootstrapStepTest(unittest.TestCase):
             ".github/workflows/codex-review-check.yml",
             ".github/workflows/codex-review-listener.yml",
             ".github/workflows/zizmor.yml",
+            ".github/workflows/auto-assign-issues.yml",
             ".github/workflows/ci.yml",
             ".github/zizmor.yml",
             ".github/lanes.conf",
@@ -14030,7 +14137,7 @@ class BootstrapStepTest(unittest.TestCase):
             out,
         )
         self.assertIn("- update .github/workflows/codex-review-listener.yml to the current template", out)
-        self.assertIn("already present, untouched: 8 file(s)", out)
+        self.assertIn("already present, untouched: 9 file(s)", out)
         self.assertNotIn("deferred", out)
 
         code, out, err = _run(fake, ["--force", REPO])

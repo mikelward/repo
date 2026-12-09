@@ -519,6 +519,37 @@ def audit_pull_request_creation_policy(repo, ok, fix, gap):
         )
 
 
+def audit_watch_subscription(repo, ok, fix, gap):
+    """Whether the authenticated user is unsubscribed from repository-wide
+    activity (participating and @mentions only). Paired with
+    auto-assign-issues.yml, every new issue and @mention emails without pull
+    request noise."""
+    ok_read, output = gh.try_run(["api", f"repos/{repo}/subscription"])
+    if not ok_read:
+        if "404" in output or "Not Found" in output:
+            ok("watch subscription is participating and @mentions only")
+            return
+        error_lines(f"could not read watch subscription on {repo}:", output)
+        raise SystemExit(1)
+    try:
+        data = json.loads(output)
+    except ValueError:
+        gap(f"could not parse watch subscription on {repo}; check the setting by hand")
+        return
+    if data.get("subscribed") is True:
+        fix(
+            f"watching all activity on {repo}; `repo setup {repo}` unsubscribes "
+            f"to participating and @mentions only"
+        )
+    elif data.get("ignored") is True:
+        fix(
+            f"ignoring all notifications on {repo}; `repo setup {repo}` switches "
+            f"to participating and @mentions only"
+        )
+    else:
+        ok("watch subscription is participating and @mentions only")
+
+
 def audit_release_tags(repo, ok, fix, gap):
     """Whether a pushed `v*` tag stays where it was pushed. The question
     is tag_rules.plan's, asked rather than restated: one definition of
@@ -1633,6 +1664,7 @@ def run(args):
     audit_auto_merge(repo, ok, fix)
     audit_delete_branch_on_merge(repo, ok, fix)
     audit_pull_request_creation_policy(repo, ok, fix, gap)
+    audit_watch_subscription(repo, ok, fix, gap)
     audit_release_tags(repo, ok, fix, gap)
     audit_pull_request_target(repo, ok, fix, gap)
     audit_secrets(repo, ok, fix)
