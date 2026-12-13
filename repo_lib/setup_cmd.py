@@ -1659,6 +1659,56 @@ def _plan_watch_subscription(repo):
     return "unsubscribed", ["already participating and @mentions only"]
 
 
+ACTIONS_ARTIFACT_RETENTION_DAYS = 7
+
+
+def _plan_artifact_retention(repo):
+    """Actions artifact and log retention period: ("set" | "update" | "error",
+    the plan lines). Standardizing on 7 days caps new artifacts and logs across
+    the fleet so workflows omitting `retention-days` do not fall back to
+    GitHub's 90-day default and accumulate billed artifact storage."""
+    endpoint = f"repos/{repo}/actions/permissions/artifact-and-log-retention"
+    try:
+        output = gh.run(["api", endpoint])
+    except gh.GhError as e:
+        lines = [f"could not read Actions artifact and log retention on {repo}:"]
+        lines += [f"  {line}" for line in (e.stderr or "").splitlines()]
+        return "error", lines
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return "error", [
+            f"could not parse Actions artifact and log retention on {repo}: unexpected response"
+        ]
+    if not isinstance(data, dict):
+        return "error", [
+            f"could not parse Actions artifact and log retention on {repo}: unexpected response"
+        ]
+    days = data.get("days")
+    if not isinstance(days, int) or isinstance(days, bool) or days < 1:
+        return "error", [
+            f"could not tell Actions artifact and log retention on {repo} -- GitHub reported "
+            f"{days!r}, which this tool does not recognize"
+        ]
+    if days == ACTIONS_ARTIFACT_RETENTION_DAYS:
+        return "set", [f"already {ACTIONS_ARTIFACT_RETENTION_DAYS} days"]
+    max_days = data.get("maximum_allowed_days")
+    if (
+        isinstance(max_days, int)
+        and not isinstance(max_days, bool)
+        and max_days < ACTIONS_ARTIFACT_RETENTION_DAYS
+    ):
+        return "error", [
+            f"cannot set Actions artifact and log retention to {ACTIONS_ARTIFACT_RETENTION_DAYS} "
+            f"days on {repo} -- maximum allowed is {max_days}"
+        ]
+    unit = "day" if days == 1 else "days"
+    return "update", [
+        f"set Actions artifact and log retention to {ACTIONS_ARTIFACT_RETENTION_DAYS} days "
+        f"(currently {days} {unit})"
+    ]
+
+
 _AUTO_ASSIGN_WORKFLOW_PATH = ".github/workflows/auto-assign-issues.yml"
 
 
@@ -2094,6 +2144,8 @@ def _run(args, log=None):
     pr_policy_state, pr_policy_lines = _plan_pull_request_creation_policy(repo)
     _progress(args, f"{repo}: checking watch subscription")
     watch_state, watch_lines = _plan_watch_subscription(repo)
+    _progress(args, f"{repo}: checking Actions artifact and log retention")
+    retention_state, retention_lines = _plan_artifact_retention(repo)
     # Like the three settings above, nothing waits on it and it gates
     # nothing, so it lands on the first run. A ruleset, so --no-rules skips
     # it with the branch's.
@@ -2234,6 +2286,7 @@ def _run(args, log=None):
         and delete_branch_state == "allowed"
         and pr_policy_state == "restricted"
         and watch_state == "unsubscribed"
+        and retention_state == "set"
         and event_plan.state in ("allowed", "private")
         and bootstrap_idle
     )
@@ -2808,6 +2861,9 @@ def _run(args, log=None):
         if full or watch_state != "unsubscribed":
             lines.append("  watch subscription:")
             lines += [f"    {line}" for line in watch_lines]
+        if full or retention_state != "set":
+            lines.append("  Actions artifact and log retention:")
+            lines += [f"    {line}" for line in retention_lines]
         if tag_plan is not None and (full or tag_plan.state != "protected"):
             lines.append("  release tags:")
             lines += [f"    {line}" for line in tag_plan.lines]
@@ -2842,6 +2898,7 @@ def _run(args, log=None):
             or delete_branch_state == "error"
             or pr_policy_state == "error"
             or watch_state == "error"
+            or retention_state == "error"
             or (tag_plan is not None and tag_plan.state == "error")
             or event_plan.state == "error"
             or (bootstrap_plan is not None and bootstrap_plan.error)
@@ -2930,6 +2987,7 @@ def _run(args, log=None):
         or delete_branch_state == "enable"
         or pr_policy_state == "restrict"
         or watch_state == "unsubscribe"
+        or retention_state == "update"
         or (tag_plan is not None and tag_plan.state in ("create", "update"))
         or event_plan.state in ("create", "update")
         or (
@@ -3958,6 +4016,33 @@ def _run(args, log=None):
             for line in watch_lines:
                 error(line)
         failed.append("watch-subscription")
+
+    if retention_state == "update":
+        try:
+            gh.run_with_input(
+                [
+                    "api", "--method", "PUT",
+                    f"repos/{repo}/actions/permissions/artifact-and-log-retention",
+                    "--input", "-",
+                ],
+                json.dumps({"days": ACTIONS_ARTIFACT_RETENTION_DAYS}).encode(),
+            )
+        except gh.GhError as e:
+            error_lines(
+                f"could not update Actions artifact and log retention on {repo}:",
+                e.stderr,
+            )
+            failed.append("artifact-retention")
+        else:
+            print(
+                f"{repo}: set Actions artifact and log retention to "
+                f"{ACTIONS_ARTIFACT_RETENTION_DAYS} days"
+            )
+    elif retention_state == "error":
+        if not show_plan:
+            for line in retention_lines:
+                error(line)
+        failed.append("artifact-retention")
 
     if tag_plan is not None and tag_plan.state in ("create", "update"):
         tag_done, tag_lines = tag_rules.apply(repo, tag_plan)

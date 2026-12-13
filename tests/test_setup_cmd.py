@@ -226,6 +226,12 @@ class FakeGh:
         self.fail_watch_subscription = False
         self.fail_delete_watch_subscription = False
         self.watch_subscription_deletes = []
+        self.artifact_retention_days = 7
+        self.artifact_retention_max_days = 90
+        self.artifact_retention_raw = None  # raw string response override, or None
+        self.fail_artifact_retention = False
+        self.fail_put_artifact_retention = False
+        self.artifact_retention_puts = []
         self.patches = []
         self.patch_fails = False
         self.branch_count = "1"
@@ -793,6 +799,25 @@ class FakeGh:
             if self.watch_subscription == "ignored":
                 return json.dumps({"subscribed": False, "ignored": True}) + "\n"
             return str(self.watch_subscription) + "\n"
+
+        if (
+            endpoint.endswith("/actions/permissions/artifact-and-log-retention")
+            and endpoint.startswith("repos/")
+            and method is None
+        ):
+            if self.fail_artifact_retention:
+                raise gh.GhError("gh: HTTP 403: Resource not accessible by integration\n")
+            if self.artifact_retention_raw is not None:
+                return str(self.artifact_retention_raw) + "\n"
+            return (
+                json.dumps(
+                    {
+                        "days": self.artifact_retention_days,
+                        "maximum_allowed_days": self.artifact_retention_max_days,
+                    }
+                )
+                + "\n"
+            )
 
         if m and jq == ".pull_request_creation_policy":
             if self.fail_pull_request_creation_policy or self.repo_missing:
@@ -1507,6 +1532,16 @@ class FakeGh:
         assert args[0] == "api", args
         endpoint, method, _jq = _parse_api_args(args[1:])
         body = json.loads(input_bytes.decode())
+        if (
+            method == "PUT"
+            and endpoint.endswith("/actions/permissions/artifact-and-log-retention")
+            and endpoint.startswith("repos/")
+        ):
+            if self.fail_put_artifact_retention:
+                raise gh.GhError("gh: HTTP 422: Validation Failed\n")
+            self.artifact_retention_puts.append((endpoint, body))
+            self.artifact_retention_days = body.get("days")
+            return ""
         m = _RULESET_ONE_RE.match(endpoint)
         if (method == "POST" and endpoint == f"repos/{REPO}/rulesets" and body.get("target") == "tag") or (
             method == "PUT" and m and m.group(2) in self.tag_rulesets
@@ -10348,6 +10383,74 @@ class PullRequestCreationPolicyStepTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(fake.watch_subscription_deletes, [f"repos/{REPO}/subscription"])
 
+    def test_artifact_retention_updates_from_90_to_7_days(self):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        fake.artifact_retention_days = 90
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            fake.artifact_retention_puts,
+            [(f"repos/{REPO}/actions/permissions/artifact-and-log-retention", {"days": 7})],
+        )
+        self.assertIn(f"{REPO}: set Actions artifact and log retention to 7 days", out)
+
+    def test_artifact_retention_dry_run_does_not_put(self):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        fake.artifact_retention_days = 90
+        code, out, err = _run(fake, ["--dry-run", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            "  Actions artifact and log retention:\n"
+            "    set Actions artifact and log retention to 7 days (currently 90 days)",
+            out,
+        )
+        self.assertEqual(fake.artifact_retention_puts, [])
+
+    def test_artifact_retention_read_failure_fails_step_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _secret_file(tmp, "value.txt")
+            fake = FakeGh()
+            fake.workflow_files = ["ci.yml"]
+            fake.fail_artifact_retention = True
+            code, out, err = _run(
+                fake, ["--force", "--no-rules", "--secret", f"TOKEN@lanes={path}", REPO]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("failed on: artifact-retention", err)
+        self.assertEqual(fake.artifact_retention_puts, [])
+        self.assertEqual(fake.written_secrets, [("TOKEN", REPO, "lanes", b"sekrit")])
+
+    def test_artifact_retention_unrecognized_days_fails_step_alone(self):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        fake.artifact_retention_raw = '{"days": null}'
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("failed on: artifact-retention", err)
+        self.assertEqual(fake.artifact_retention_puts, [])
+
+    def test_artifact_retention_below_max_fails_step_alone(self):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        fake.artifact_retention_days = 3
+        fake.artifact_retention_max_days = 5
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("maximum allowed is 5", err)
+        self.assertIn("failed on: artifact-retention", err)
+        self.assertEqual(fake.artifact_retention_puts, [])
+
+    def test_artifact_retention_put_failure_fails_step_alone(self):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        fake.artifact_retention_days = 90
+        fake.fail_put_artifact_retention = True
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("failed on: artifact-retention", err)
+
     def test_a_value_this_tool_does_not_know_is_an_error_not_a_pass(self):
         # The one failure worth a test of its own: an unrecognized value
         # reads exactly like a correctly restricted repository, so
@@ -13243,7 +13346,7 @@ class BootstrapStepTest(unittest.TestCase):
         code, out, err = _run(fake, ["--force", "--no-rules", REPO])
         self.assertEqual(code, 0, err)
         self.assertIn(f"{REPO}: merged pull request #11", out)
-        self.assertFalse([c for c in fake.calls if any("actions/permissions" in str(a) for a in c)])
+        self.assertFalse([c for c in fake.calls if any(str(a).endswith("/actions/permissions") for a in c)])
 
     def test_an_unreadable_actions_setting_fails_the_step_rather_than_merging(self):
         # "Could not tell" is not "enabled", and not a wait either: a wait

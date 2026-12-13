@@ -550,6 +550,66 @@ def audit_watch_subscription(repo, ok, fix, gap):
         ok("watch subscription is participating and @mentions only")
 
 
+ACTIONS_ARTIFACT_RETENTION_DAYS = 7
+
+
+def audit_artifact_retention(repo, ok, fix, gap):
+    """Whether Actions artifact and log retention is set to 7 days. GitHub's
+    90-day default accumulates billed artifact storage on any workflow that
+    omits `retention-days`."""
+    endpoint = f"repos/{repo}/actions/permissions/artifact-and-log-retention"
+    try:
+        output = gh.run(["api", endpoint])
+    except gh.GhError as e:
+        error_lines(
+            f"could not read Actions artifact and log retention on {repo}:",
+            e.stderr,
+        )
+        raise SystemExit(1)
+    try:
+        data = json.loads(output)
+    except ValueError:
+        gap(
+            f"could not parse Actions artifact and log retention on {repo}; "
+            f"check the setting by hand"
+        )
+        return
+    if not isinstance(data, dict):
+        gap(
+            f"could not parse Actions artifact and log retention on {repo}; "
+            f"check the setting by hand"
+        )
+        return
+    days = data.get("days")
+    if not isinstance(days, int) or isinstance(days, bool) or days < 1:
+        gap(
+            f"could not tell Actions artifact and log retention on {repo} -- "
+            f"GitHub reported {days!r}, which this tool does not recognize; "
+            f"check the setting by hand"
+        )
+        return
+    if days == ACTIONS_ARTIFACT_RETENTION_DAYS:
+        ok(f"Actions artifact and log retention is {ACTIONS_ARTIFACT_RETENTION_DAYS} days")
+        return
+    max_days = data.get("maximum_allowed_days")
+    if (
+        isinstance(max_days, int)
+        and not isinstance(max_days, bool)
+        and max_days < ACTIONS_ARTIFACT_RETENTION_DAYS
+    ):
+        gap(
+            f"Actions artifact and log retention on {repo} is {days} "
+            f"{'day' if days == 1 else 'days'}, and maximum allowed is {max_days} "
+            f"(below {ACTIONS_ARTIFACT_RETENTION_DAYS})"
+        )
+        return
+    unit = "day" if days == 1 else "days"
+    fix(
+        f"Actions artifact and log retention on {repo} is {days} {unit}; "
+        f"`repo setup {repo}` sets it to {ACTIONS_ARTIFACT_RETENTION_DAYS} days"
+    )
+
+
 def audit_release_tags(repo, ok, fix, gap):
     """Whether a pushed `v*` tag stays where it was pushed. The question
     is tag_rules.plan's, asked rather than restated: one definition of
@@ -1665,6 +1725,7 @@ def run(args):
     audit_delete_branch_on_merge(repo, ok, fix)
     audit_pull_request_creation_policy(repo, ok, fix, gap)
     audit_watch_subscription(repo, ok, fix, gap)
+    audit_artifact_retention(repo, ok, fix, gap)
     audit_release_tags(repo, ok, fix, gap)
     audit_pull_request_target(repo, ok, fix, gap)
     audit_secrets(repo, ok, fix)
