@@ -226,7 +226,7 @@ class FakeGh:
         self.fail_watch_subscription = False
         self.fail_delete_watch_subscription = False
         self.watch_subscription_deletes = []
-        self.artifact_retention_days = 7
+        self.artifact_retention_days = 2
         self.artifact_retention_max_days = 90
         self.artifact_retention_raw = None  # raw string response override, or None
         self.fail_artifact_retention = False
@@ -10383,7 +10383,7 @@ class PullRequestCreationPolicyStepTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(fake.watch_subscription_deletes, [f"repos/{REPO}/subscription"])
 
-    def test_artifact_retention_updates_from_90_to_7_days(self):
+    def test_artifact_retention_updates_from_90_to_2_days(self):
         fake = FakeGh()
         fake.workflow_files = ["ci.yml"]
         fake.artifact_retention_days = 90
@@ -10391,9 +10391,9 @@ class PullRequestCreationPolicyStepTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(
             fake.artifact_retention_puts,
-            [(f"repos/{REPO}/actions/permissions/artifact-and-log-retention", {"days": 7})],
+            [(f"repos/{REPO}/actions/permissions/artifact-and-log-retention", {"days": 2})],
         )
-        self.assertIn(f"{REPO}: set Actions artifact and log retention to 7 days", out)
+        self.assertIn(f"{REPO}: set Actions artifact and log retention to 2 days", out)
 
     def test_artifact_retention_dry_run_does_not_put(self):
         fake = FakeGh()
@@ -10403,7 +10403,7 @@ class PullRequestCreationPolicyStepTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn(
             "  Actions artifact and log retention:\n"
-            "    set Actions artifact and log retention to 7 days (currently 90 days)",
+            "    set Actions artifact and log retention to 2 days (currently 90 days)",
             out,
         )
         self.assertEqual(fake.artifact_retention_puts, [])
@@ -10434,11 +10434,11 @@ class PullRequestCreationPolicyStepTest(unittest.TestCase):
     def test_artifact_retention_below_max_fails_step_alone(self):
         fake = FakeGh()
         fake.workflow_files = ["ci.yml"]
-        fake.artifact_retention_days = 3
-        fake.artifact_retention_max_days = 5
+        fake.artifact_retention_days = 1
+        fake.artifact_retention_max_days = 1
         code, out, err = _run(fake, ["--force", "--no-rules", REPO])
         self.assertEqual(code, 1)
-        self.assertIn("maximum allowed is 5", err)
+        self.assertIn("maximum allowed is 1", err)
         self.assertIn("failed on: artifact-retention", err)
         self.assertEqual(fake.artifact_retention_puts, [])
 

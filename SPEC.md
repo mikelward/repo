@@ -296,14 +296,14 @@ setup`, always on unless a flag opts the repository out:
   A `404` on `GET /repos/{owner}/{repo}/subscription` is the end state; any
   other read failure (such as a token lacking the `notifications` scope)
   fails this step alone.
-- **Actions artifact and log retention set to 7 days.**
+- **Actions artifact and log retention set to 2 days.**
   (`GET`/`PUT /repos/{owner}/{repo}/actions/permissions/artifact-and-log-retention`
-  with `{"days": 7}`). GitHub's 90-day default quietly accumulates billed
-  artifact storage on any workflow that omits `retention-days`; 7 days caps
-  new artifacts and logs across the fleet without modifying existing ones.
+  with `{"days": 2}`). GitHub's 90-day default quietly accumulates billed
+  artifact storage on any workflow that omits `retention-days`; 2 days (48 hours)
+  caps new artifacts and logs across the fleet without modifying existing ones.
   Always on: it gates nothing and lands on the first run. An unreadable
   response, a missing or non-positive integer `days` value, or a
-  `maximum_allowed_days` ceiling below 7 fails this step alone rather than
+  `maximum_allowed_days` ceiling below 2 fails this step alone rather than
   claiming the setting converged.
 - **The GitHub Apps** named with `--app` installed on the repository.
 

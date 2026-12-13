@@ -1659,14 +1659,14 @@ def _plan_watch_subscription(repo):
     return "unsubscribed", ["already participating and @mentions only"]
 
 
-ACTIONS_ARTIFACT_RETENTION_DAYS = 7
+ACTIONS_ARTIFACT_RETENTION_DAYS = 2
 
 
 def _plan_artifact_retention(repo):
     """Actions artifact and log retention period: ("set" | "update" | "error",
-    the plan lines). Standardizing on 7 days caps new artifacts and logs across
-    the fleet so workflows omitting `retention-days` do not fall back to
-    GitHub's 90-day default and accumulate billed artifact storage."""
+    the plan lines). Standardizing on 2 days (48 hours) caps new artifacts and
+    logs across the fleet so workflows omitting `retention-days` do not fall
+    back to GitHub's 90-day default and accumulate billed artifact storage."""
     endpoint = f"repos/{repo}/actions/permissions/artifact-and-log-retention"
     try:
         output = gh.run(["api", endpoint])
