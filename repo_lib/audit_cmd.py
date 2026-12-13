@@ -550,13 +550,13 @@ def audit_watch_subscription(repo, ok, fix, gap):
         ok("watch subscription is participating and @mentions only")
 
 
-ACTIONS_ARTIFACT_RETENTION_DAYS = 7
+ACTIONS_ARTIFACT_RETENTION_DAYS = 2
 
 
 def audit_artifact_retention(repo, ok, fix, gap):
-    """Whether Actions artifact and log retention is set to 7 days. GitHub's
-    90-day default accumulates billed artifact storage on any workflow that
-    omits `retention-days`."""
+    """Whether Actions artifact and log retention is set to 2 days (48 hours).
+    GitHub's 90-day default accumulates billed artifact storage on any workflow
+    that omits `retention-days`."""
     endpoint = f"repos/{repo}/actions/permissions/artifact-and-log-retention"
     try:
         output = gh.run(["api", endpoint])

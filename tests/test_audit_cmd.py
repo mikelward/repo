@@ -117,7 +117,7 @@ class FakeGh:
         self.pull_request_creation_policy_fails = None  # gh stderr text, or None
         self.watch_subscription = None  # None (404), "subscribed", "ignored", or raw string
         self.watch_subscription_fails = None  # gh stderr text, or None
-        self.artifact_retention_days = 7
+        self.artifact_retention_days = 2
         self.artifact_retention_max_days = 90
         self.artifact_retention_raw = None
         self.artifact_retention_fails = None  # gh stderr text, or None
@@ -2168,10 +2168,10 @@ class WatchSubscriptionAuditTest(unittest.TestCase):
 
 
 class ArtifactRetentionAuditTest(unittest.TestCase):
-    def test_seven_days_is_ok(self):
+    def test_two_days_is_ok(self):
         code, out, err = _run(FakeGh(), [REPO])
         self.assertEqual(code, 0, err)
-        self.assertIn("[ok] Actions artifact and log retention is 7 days", out)
+        self.assertIn("[ok] Actions artifact and log retention is 2 days", out)
 
     def test_ninety_days_is_a_fix(self):
         fake = FakeGh()
@@ -2180,7 +2180,7 @@ class ArtifactRetentionAuditTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn(
             f"[FIX] Actions artifact and log retention on {REPO} is 90 days; "
-            f"`repo setup {REPO}` sets it to 7 days",
+            f"`repo setup {REPO}` sets it to 2 days",
             out,
         )
 
@@ -2194,15 +2194,15 @@ class ArtifactRetentionAuditTest(unittest.TestCase):
             out,
         )
 
-    def test_maximum_allowed_below_seven_is_a_gap(self):
+    def test_maximum_allowed_below_two_is_a_gap(self):
         fake = FakeGh()
-        fake.artifact_retention_days = 3
-        fake.artifact_retention_max_days = 5
+        fake.artifact_retention_days = 1
+        fake.artifact_retention_max_days = 1
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 1)
         self.assertIn(
-            f"[GAP] Actions artifact and log retention on {REPO} is 3 days, "
-            "and maximum allowed is 5 (below 7)",
+            f"[GAP] Actions artifact and log retention on {REPO} is 1 day, "
+            "and maximum allowed is 1 (below 2)",
             out,
         )
 
