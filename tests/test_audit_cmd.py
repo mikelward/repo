@@ -117,6 +117,10 @@ class FakeGh:
         self.pull_request_creation_policy_fails = None  # gh stderr text, or None
         self.watch_subscription = None  # None (404), "subscribed", "ignored", or raw string
         self.watch_subscription_fails = None  # gh stderr text, or None
+        self.artifact_retention_days = 7
+        self.artifact_retention_max_days = 90
+        self.artifact_retention_raw = None
+        self.artifact_retention_fails = None  # gh stderr text, or None
         self.effective_rules = list(DEFAULT_EFFECTIVE_RULES)
         self.effective_rules_fails = None  # gh stderr text, or None
         # None means "one page" (self.effective_rules as a whole). Set to a
@@ -431,6 +435,25 @@ class FakeGh:
             else:
                 branch_policy = {"protected_branches": False, "custom_branch_policies": True}
             return json.dumps({"name": env, "deployment_branch_policy": branch_policy, "protection_rules": []})
+
+        if (
+            endpoint.endswith("/actions/permissions/artifact-and-log-retention")
+            and endpoint.startswith("repos/")
+            and method is None
+        ):
+            if self.artifact_retention_fails is not None:
+                raise gh.GhError(self.artifact_retention_fails)
+            if self.artifact_retention_raw is not None:
+                return str(self.artifact_retention_raw) + "\n"
+            return (
+                json.dumps(
+                    {
+                        "days": self.artifact_retention_days,
+                        "maximum_allowed_days": self.artifact_retention_max_days,
+                    }
+                )
+                + "\n"
+            )
 
         raise AssertionError(f"unexpected endpoint: {endpoint} (method={method} jq={jq})")
 
@@ -2142,6 +2165,53 @@ class WatchSubscriptionAuditTest(unittest.TestCase):
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 1)
         self.assertIn(f"could not read watch subscription on {REPO}:", err)
+
+
+class ArtifactRetentionAuditTest(unittest.TestCase):
+    def test_seven_days_is_ok(self):
+        code, out, err = _run(FakeGh(), [REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn("[ok] Actions artifact and log retention is 7 days", out)
+
+    def test_ninety_days_is_a_fix(self):
+        fake = FakeGh()
+        fake.artifact_retention_days = 90
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            f"[FIX] Actions artifact and log retention on {REPO} is 90 days; "
+            f"`repo setup {REPO}` sets it to 7 days",
+            out,
+        )
+
+    def test_unrecognized_days_is_a_gap(self):
+        fake = FakeGh()
+        fake.artifact_retention_raw = '{"days": null}'
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 1)
+        self.assertIn(
+            f"[GAP] could not tell Actions artifact and log retention on {REPO}",
+            out,
+        )
+
+    def test_maximum_allowed_below_seven_is_a_gap(self):
+        fake = FakeGh()
+        fake.artifact_retention_days = 3
+        fake.artifact_retention_max_days = 5
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 1)
+        self.assertIn(
+            f"[GAP] Actions artifact and log retention on {REPO} is 3 days, "
+            "and maximum allowed is 5 (below 7)",
+            out,
+        )
+
+    def test_failed_retention_read_exits_1(self):
+        fake = FakeGh()
+        fake.artifact_retention_fails = "gh: HTTP 403: forbidden\n"
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 1)
+        self.assertIn(f"could not read Actions artifact and log retention on {REPO}:", err)
 
 
 class PullRequestTargetAuditTest(unittest.TestCase):
