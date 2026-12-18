@@ -1277,6 +1277,18 @@ def run(args):
     else:
         gap("conversation resolution is not required")
 
+    if any_rule(
+        "pull_request",
+        lambda r: (r.get("parameters") or {}).get("require_extra_approval_for_unattributed_changes")
+        is True,
+    ):
+        gap(
+            "unattributed changes need an extra approval -- the weekly batches' App-opened "
+            "pull requests cannot merge on their own"
+        )
+    else:
+        ok("an App-opened pull request merges on its checks")
+
     # A Vercel project's standard includes Vercel's own status, bound to its
     # App, whatever the named checks are -- the same (context, App) entries
     # `repo setup` writes (rules.vercel_checks), so the audit looks for what

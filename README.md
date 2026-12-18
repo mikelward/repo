@@ -343,7 +343,8 @@ repository Vercel deploys -- `vercel[bot]` has posted a status on its
 default branch's head -- also gets Vercel's own check required, bound to
 Vercel's App, with no flag to pass, and `repo audit` looks for it there
 too. `repo audit` is the read-only counterpart: it reports whether a branch's rules
-(required checks, conversation resolution, up-to-date merges, force-push
+(required checks, conversation resolution, no extra approval for an
+App-opened pull request, up-to-date merges, force-push
 and deletion protection, bypass actors, and -- when auditing the
 repository's real default branch -- whether every covering ruleset also
 targets `refs/heads/main` and `refs/heads/master`, whether a ruleset under

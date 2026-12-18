@@ -2344,6 +2344,62 @@ class SetupCmdTest(unittest.TestCase):
         self.assertEqual(fake.puts, [])
         self.assertIn("already matches; nothing to do", out)
 
+    def _ruleset_with_unattributed_approval(self, value):
+        pull_request = {
+            "required_review_thread_resolution": True,
+            "allowed_merge_methods": ["rebase"],
+            "required_approving_review_count": 0,
+            "dismiss_stale_reviews_on_push": False,
+            "require_code_owner_review": False,
+            "require_last_push_approval": False,
+            "require_extra_approval_for_unattributed_changes": value,
+        }
+        return {
+            "id": 7,
+            "name": "main",
+            "enforcement": "active",
+            "conditions": {"ref_name": {"include": list(_HARDENED_SCOPE), "exclude": []}},
+            "rules": [
+                {
+                    "type": "required_status_checks",
+                    "parameters": {
+                        "strict_required_status_checks_policy": True,
+                        "required_status_checks": [{"context": "lanes"}],
+                    },
+                },
+                {"type": "pull_request", "parameters": pull_request},
+                {"type": "required_linear_history"},
+                {"type": "non_fast_forward"},
+                {"type": "deletion"},
+            ],
+        }
+
+    def test_extra_approval_for_unattributed_changes_is_turned_off(self):
+        # It held every App-opened batch for an approval (gedmap#225).
+        fake = FakeGh()
+        fake.check_runs = {fake.default_head_sha: ["lanes"]}
+        fake.existing_ruleset_id = "7"
+        fake.all_ruleset_ids = ["7"]
+        fake.ruleset_objects["7"] = self._ruleset_with_unattributed_approval(True)
+        code, out, err = _run(fake, ["--force", "--rule", "lanes", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn("no longer requires an extra approval for unattributed changes", out + err)
+        self.assertEqual(len(fake.puts), 1)
+        pull_request = next(r for r in fake.puts[0][1]["rules"] if r["type"] == "pull_request")
+        self.assertIs(
+            pull_request["parameters"]["require_extra_approval_for_unattributed_changes"], False
+        )
+
+    def test_extra_approval_for_unattributed_changes_already_off_is_not_rewritten(self):
+        fake = FakeGh()
+        fake.check_runs = {fake.default_head_sha: ["lanes"]}
+        fake.existing_ruleset_id = "7"
+        fake.all_ruleset_ids = ["7"]
+        fake.ruleset_objects["7"] = self._ruleset_with_unattributed_approval(False)
+        code, _, err = _run(fake, ["--force", "--rule", "lanes", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.puts, [])
+
     def test_unchanged_ruleset_with_a_bypass_actor_still_notes_it(self):
         # Codex review: the no-op path returns before _describe_plan is
         # ever called, so a ruleset that already matches -- rules and

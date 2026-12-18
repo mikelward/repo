@@ -178,8 +178,10 @@ setup`, always on unless a flag opts the repository out:
   directly and its own suite fails while the caller is present.
 - **One branch ruleset named `main`**, targeting `~DEFAULT_BRANCH`,
   `refs/heads/main` and `refs/heads/master`: pull requests required,
-  rebase the only merge method, conversation resolution required, linear
-  history, no force pushes, no deletion, and the required checks `lanes`,
+  rebase the only merge method, conversation resolution required, no extra
+  approval for unattributed changes (the weekly batches open their pull
+  requests as the `mikelward-update` App, and green checks plus `codex` are
+  what lets them merge unattended), linear history, no force pushes, no deletion, and the required checks `lanes`,
   `codex` and `zizmor` with branches required up to date -- `lanes` bound to the lanes
   App once that App publishes it. A Vercel project requires its
   deployment too: every context Vercel's App (`vercel[bot]`) has posted on
