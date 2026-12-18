@@ -639,6 +639,22 @@ class AuditCmdTest(unittest.TestCase):
         code, out, _ = _run(fake, [REPO])
         self.assertIn("[ok] review conversations must be resolved", out)
 
+    def test_extra_approval_for_unattributed_changes_is_a_gap(self):
+        fake = FakeGh()
+        rule = _pull_request_rule()
+        rule["parameters"]["require_extra_approval_for_unattributed_changes"] = True
+        fake.effective_rules = [
+            r if r["type"] != "pull_request" else rule for r in DEFAULT_EFFECTIVE_RULES
+        ]
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 1, err)
+        self.assertIn("[GAP] unattributed changes need an extra approval", out)
+
+    def test_no_extra_approval_for_unattributed_changes_is_ok(self):
+        fake = FakeGh()
+        code, out, _ = _run(fake, [REPO])
+        self.assertIn("[ok] an App-opened pull request merges on its checks", out)
+
     # ---- required_status_checks -----------------------------------------
 
     def test_each_named_check_reported_ok_or_gap(self):

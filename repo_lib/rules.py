@@ -1640,6 +1640,7 @@ def _create_body(ruleset_name, checks, deferred=()):
                     "dismiss_stale_reviews_on_push": False,
                     "require_code_owner_review": False,
                     "require_last_push_approval": False,
+                    "require_extra_approval_for_unattributed_changes": False,
                 },
             },
             {"type": "required_linear_history"},
@@ -1731,6 +1732,16 @@ def _newly_enforced(original_rules, target_rules):
         added.append("review conversations must be resolved")
     if pr_now.get("allowed_merge_methods") != pr_was.get("allowed_merge_methods"):
         added.append("rebase is the only merge method")
+    if pr_was.get("require_extra_approval_for_unattributed_changes") and not pr_now.get(
+        "require_extra_approval_for_unattributed_changes"
+    ):
+        # A removal, named like the Actions-check one below, so a plan never
+        # loosens the gate without saying what it drops (Codex,
+        # mikelward/repo#127).
+        added.append(
+            "no longer requires an extra approval for unattributed changes "
+            "(an App-opened pull request merges on its checks)"
+        )
     sc_was, sc_now = was.get("required_status_checks") or {}, now.get(
         "required_status_checks"
     ) or {}
@@ -1916,6 +1927,15 @@ def _build_update_body(
             params = dict(rule.get("parameters") or {})
             params["required_review_thread_resolution"] = True
             params["allowed_merge_methods"] = ["rebase"]
+            # Off, the one requirement this tool removes: GitHub holds a
+            # pull request opened by an App for an approval, and the weekly
+            # batches open theirs as the `mikelward-update` App to merge on
+            # green checks and `codex` alone (SPEC.md, *The standard*).
+            # Only where GitHub reports it on: a ruleset that predates the
+            # field omits it, and writing it there would make every run a
+            # change on a ruleset already in shape.
+            if params.get("require_extra_approval_for_unattributed_changes", False) is not False:
+                params["require_extra_approval_for_unattributed_changes"] = False
             rule["parameters"] = params
         elif rule.get("type") == "required_linear_history":
             has_linear_history = True
