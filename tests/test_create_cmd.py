@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import yaml
 
-from repo_lib import credentials, gh, scaffold
+from repo_lib import create_cmd, credentials, gh, scaffold
 from repo_lib.cli import main
 
 # Fake content for the four files the scaffold fetches live -- enough to
@@ -434,6 +434,10 @@ class ScaffoldFlagTest(unittest.TestCase):
         self.assertEqual(fake.ref_payload, {"sha": "commit-sha"})
         self.assertIn(f"pushed the CI scaffold ({EXPECTED_SCAFFOLD_FILE_COUNT} files)", out)
         self.assertIn("repo setup mikelward/newthing --force", out)
+        # The one step no API can do: without it Codex refuses the batch
+        # App's PRs and their codex gate never clears.
+        self.assertIn("turn on code review for all pull requests in mikelward/newthing", out)
+        self.assertIn(create_cmd.CODEX_SETTINGS_URL, out)
 
     def test_the_hub_is_scaffolded_without_the_caller(self):
         # codex-review itself deliberately has no codex-review-check.yml
@@ -482,6 +486,7 @@ class ScaffoldFlagTest(unittest.TestCase):
         self.assertIsNone(fake.tree_payload)
         self.assertIn("Push your initial commit (workflows included), then run:", out)
         self.assertIn("repo setup mikelward/newthing --force", out)
+        self.assertIn("turn on code review for all pull requests in mikelward/newthing", out)
 
     def test_branches_line_rewritten_and_quoted_for_a_non_main_default_branch(self):
         fake = FakeGh(self_login="mikelward", default_branch="trunk")

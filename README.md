@@ -248,7 +248,10 @@ scaffold lands, not on the one adding it. `lanes` also needs the lanes App
 installed and its credential in the `lanes` environment, which `repo
 setup --credential` places. Only the placeholder's replacement with real project
 jobs is left undone (see `repo_lib/scaffold.py`'s own docstring for the
-full split between what's generated and what isn't).
+full split between what's generated and what isn't). `repo create` ends by
+naming the one step no API can do: turning on Codex code review for all pull
+requests in the new repository. The setting is per repository, and without it
+Codex refuses the dependency batches' App, whose `codex` gate then fails.
 `repo setup` is quiet: the terminal gets what is changing and what is
 wrong, not a recital of everything already in place. A step with nothing
 to do is not mentioned, and an update to an existing ruleset names only

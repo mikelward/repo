@@ -36,6 +36,18 @@ from repo_lib.common import error, error_lines
 OWNER_REPO_RE = re.compile(r"^(?!\.\.?/)[A-Za-z0-9._-]+/(?!\.\.?$)[A-Za-z0-9._-]+$")
 
 
+# Codex's review settings. "Review all pull requests" is per repository,
+# with no account-wide switch, and without it Codex refuses the dependency
+# batches' App ("create a Codex account"), so their `codex` gate never clears.
+CODEX_SETTINGS_URL = "https://chatgpt.com/codex/cloud/settings/general"
+
+
+def print_codex_settings_step(repo):
+    """The one setup step no API can do: turn on Codex reviews for all PRs."""
+    print(f"In Codex settings, turn on code review for all pull requests in {repo}:")
+    print(f"  {CODEX_SETTINGS_URL}")
+
+
 def add_arguments(parser):
     # Required, no default -- matching `gh repo create`'s own insistence on
     # an explicit choice rather than a guessed one. Visibility is the one
@@ -108,6 +120,7 @@ def run(args):
     if not args.scaffold:
         print("Push your initial commit (workflows included), then run:")
         print(f"  repo setup {args.repo} --force")
+        print_codex_settings_step(args.repo)
         return 0
 
     # GitHub sets this at creation from the account/org's configured
@@ -169,4 +182,5 @@ def run(args):
     print("triggers on pull-request activity, not a bare push (Codex review,")
     print("mikelward/repo#14). Once something has reported, run:")
     print(f"  repo setup {args.repo} --force")
+    print_codex_settings_step(args.repo)
     return 0
