@@ -32,6 +32,11 @@ publishes as the App at all (nothing reads it, and nothing binds `lanes`
 until one does), and is otherwise written so the binding and the pair can
 never name different Apps.
 
+A batch hub's PAT is superseded once that hub's App pair is held: the hubs
+try the App first, so the PAT would only wait to expire. The run deletes
+it wherever it sits, and a supplied one is not written. The PAT is
+deleted only after the App pair is re-read and found still in place.
+
 That is the whole product. An operator never tailors the command to a
 repository -- never `--no-rules` for this one and a shorter `--credential`
 set for that one, never a list of which repositories are ready for which

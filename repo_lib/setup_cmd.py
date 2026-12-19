@@ -656,6 +656,7 @@ def _plan_credentials(repo, specs, rotate=False):
     def move(
         label, names, listed, env_secrets, env, caller_desc, inherits, usable, suggest, recheck,
         how=None, hint="convert the caller to `secrets: inherit` first", keep=True,
+        superseded=lambda held: (),
     ):
         at_repo = [name for name in names if name in repo_secrets]
         in_env = [name for name in names if name in env_secrets]
@@ -669,7 +670,15 @@ def _plan_credentials(repo, specs, rotate=False):
             name for name in names if name in given and name in in_env and keep and not rotate
         ]
         supplied = [name for name in names if name in given and name not in kept]
-        held_after = set(in_env) | set(supplied)
+        # A credential another one replaces -- a batch hub's PAT once the
+        # App pair is held -- is neither written nor kept: the hubs try the
+        # App first, so the PAT only sits there until it expires, and a
+        # config still listing it would otherwise rewrite it on every pass.
+        drop = set(superseded(set(in_env) | set(supplied)))
+        dropped_supplied = [name for name in supplied if name in drop]
+        supplied = [name for name in supplied if name not in drop]
+        kept = [name for name in kept if name not in drop]
+        held_after = (set(in_env) | set(supplied)) - drop
         # A caller that names its secrets is a problem whenever there is
         # something the environment holds or would hold: a value to set, a
         # repository copy to delete, or a credential already sitting there
@@ -712,7 +721,9 @@ def _plan_credentials(repo, specs, rotate=False):
             # destination.
             if not usable(set(supplied)):
                 _listed, env_now = credentials.environment_secrets(repo, credentials.environments(repo), env)
-                if not usable(set(env_now) | set(supplied)):
+                # Without the dropped names: a PAT deleted because the App
+                # replaces it must find the App still there, not itself.
+                if not usable((set(env_now) | set(supplied)) - drop):
                     return f"the '{env}' environment no longer holds the credential"
             return None
 
@@ -739,7 +750,16 @@ def _plan_credentials(repo, specs, rotate=False):
                 plan.lines.append(
                     f"{label}: {name} already in environment '{env}'; kept (--rotate rewrites it)"
                 )
-            if not supplied and not at_repo and not kept:
+            for name in sorted(drop & set(in_env)):
+                step.deletes.append((name, listed))
+                plan.lines.append(
+                    f"{label}: delete {name} from environment '{listed}' -- the App credential replaces it"
+                )
+            for name in dropped_supplied:
+                line = f"{label}: {name} not set -- the App credential replaces it"
+                plan.lines.append(line)
+                plan.always_report.append(line)
+            if not supplied and not at_repo and not kept and not (drop & set(in_env)):
                 plan.lines.append(f"{label}: the credential lives in the '{env}' environment")
         else:
             flags = " ".join(f"--credential {name}=PATH" for name in suggest(held_after))
@@ -760,7 +780,7 @@ def _plan_credentials(repo, specs, rotate=False):
         if step.writes or step.deletes:
             plan.moves.append(step)
 
-    def settle(label, names, prefix, listed, env_secrets, env, usable, suggest):
+    def settle(label, names, prefix, listed, env_secrets, env, usable, suggest, superseded=lambda held: ()):
         """Plans one reusable workflow's credentials from every workflow that
         calls it from a job, whatever the file is named -- the fleet names a
         batch's caller `<hub>.yml`, but GitHub runs any name, and a second
@@ -845,6 +865,7 @@ def _plan_credentials(repo, specs, rotate=False):
             usable,
             suggest,
             still_inherits,
+            superseded=superseded,
         )
 
     for hub in credentials.BATCH_HUBS:
@@ -869,6 +890,9 @@ def _plan_credentials(repo, specs, rotate=False):
             listed or hub,
             lambda held_after, hub=hub: credentials.usable(held_after, hub),
             suggest,
+            lambda held, pat=pat, app_id=app_id, app_key=app_key: (
+                (pat,) if app_id in held and app_key in held else ()
+            ),
         )
 
     token = credentials.COMMIT_ARTIFACT_TOKEN
