@@ -9943,6 +9943,54 @@ class CredentialsStepTest(unittest.TestCase):
             [("CI_COMMIT_ARTIFACT_TOKEN", None), ("CI_COMMIT_ARTIFACT_TOKEN", "ci-commit-artifact")],
         )
 
+    def test_a_pat_beside_the_app_pair_is_deleted(self):
+        # The hubs try the App first, so a PAT left beside the pair only
+        # waits to expire.
+        fake = self._consumer(self.RUST_INHERITING, hub="rust-update")
+        fake.secret_names = {"RUST_UPDATE_PAT"}
+        fake.env_secret_names = {
+            "rust-update": {"RUST_UPDATE_PAT", "RUST_UPDATE_APP_ID", "RUST_UPDATE_APP_PRIVATE_KEY"}
+        }
+        code, out, err = _run(fake, ["--force", "-v", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            "rust-update: delete RUST_UPDATE_PAT from environment 'rust-update' -- "
+            "the App credential replaces it",
+            err,
+        )
+        self.assertEqual(
+            sorted(fake.deleted_secrets, key=str),
+            sorted([("RUST_UPDATE_PAT", None), ("RUST_UPDATE_PAT", "rust-update")], key=str),
+        )
+
+    def test_a_supplied_pat_is_not_written_beside_the_app_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _secret_file(tmp, "pat.txt")
+            fake = self._consumer(self.RUST_INHERITING, hub="rust-update")
+            fake.env_secret_names = {"rust-update": {"RUST_UPDATE_APP_ID", "RUST_UPDATE_APP_PRIVATE_KEY"}}
+            code, out, err = _run(
+                fake, ["--force", "--no-rules", "--credential", f"RUST_UPDATE_PAT={path}", REPO]
+            )
+        self.assertEqual(code, 0, err)
+        self.assertIn("rust-update: RUST_UPDATE_PAT not set -- the App credential replaces it", err)
+        self.assertEqual(fake.written_secrets, [])
+        self.assertEqual(fake.deleted_secrets, [])
+
+    def test_a_pat_alone_is_kept(self):
+        fake = self._consumer(self.RUST_INHERITING, hub="rust-update")
+        fake.env_secret_names = {"rust-update": {"RUST_UPDATE_PAT", "RUST_UPDATE_APP_ID"}}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(fake.deleted_secrets, [])
+
+    def test_a_pat_is_kept_when_the_app_pair_vanishes_before_the_delete(self):
+        fake = self._consumer(self.RUST_INHERITING, hub="rust-update")
+        fake.env_secret_names = {
+            "rust-update": {"RUST_UPDATE_PAT", "RUST_UPDATE_APP_ID", "RUST_UPDATE_APP_PRIVATE_KEY"}
+        }
+        fake.env_secret_names_after_recheck = {"rust-update": {"RUST_UPDATE_PAT"}}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(fake.deleted_secrets, [])
+
     def test_half_an_app_pair_in_the_environment_asks_for_the_other_half(self):
         fake = self._consumer(self.RUST_INHERITING, hub="rust-update")
         fake.secret_names = {"RUST_UPDATE_APP_PRIVATE_KEY"}
