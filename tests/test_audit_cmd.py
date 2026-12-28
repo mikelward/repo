@@ -3045,6 +3045,82 @@ class SecretsAuditTest(unittest.TestCase):
         self.assertNotIn("[CHECK] repository secrets", out)
         self.assertNotIn("[FIX]", out)
 
+    def test_a_hub_on_the_shared_pair_without_it_is_a_fix(self):
+        code, out, err = _run(self._hub_repo("go-update"), [REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            "[FIX] update: environment 'update' holds no UPDATE_APP_ID, UPDATE_APP_PRIVATE_KEY -- the batch "
+            "opens its pull requests as GITHUB_TOKEN; `repo setup --credential UPDATE_APP_ID=PATH "
+            f"--credential UPDATE_APP_PRIVATE_KEY=PATH {REPO}` sets",
+            out,
+        )
+        self.assertNotIn("go-update: environment", out)
+
+    def test_a_hub_on_the_shared_pair_with_it_is_ok(self):
+        fake = self._hub_repo("go-update")
+        fake.environments = {"update": ["UPDATE_APP_ID", "UPDATE_APP_PRIVATE_KEY"]}
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn("[ok] update: the batch credential lives in the 'update' environment", out)
+
+    def test_a_hub_on_the_shared_pair_leaves_its_own_names_stale(self):
+        fake = self._hub_repo("go-update")
+        fake.environments = {
+            "update": ["UPDATE_APP_ID", "UPDATE_APP_PRIVATE_KEY"],
+            "go-update": ["GO_UPDATE_APP_ID", "GO_UPDATE_APP_PRIVATE_KEY"],
+        }
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn("in the 'go-update' environment: GO_UPDATE_APP_ID, GO_UPDATE_APP_PRIVATE_KEY", out)
+
+    def test_a_switched_hubs_own_name_that_a_workflow_reads_is_not_stale(self):
+        fake = self._hub_repo("go-update")
+        fake.workflow_files.append("refresh.yml")
+        fake.workflow_texts["refresh.yml"] = (
+            "on: workflow_dispatch\njobs:\n  refresh:\n    environment: go-update\n    steps:\n"
+            "      - run: true\n        env:\n          ID: ${{ secrets.GO_UPDATE_APP_ID }}\n"
+        )
+        fake.environments = {
+            "update": ["UPDATE_APP_ID", "UPDATE_APP_PRIVATE_KEY"],
+            "go-update": ["GO_UPDATE_APP_ID"],
+        }
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn("reads the hub's own credential -- point it at UPDATE_APP_ID", out)
+        self.assertNotIn("deletes them", out)
+
+    def test_the_shared_pair_a_workflow_reads_directly_is_not_unused(self):
+        fake = FakeGh()
+        fake.workflow_files = ["refresh.yml"]
+        fake.workflow_texts["refresh.yml"] = (
+            "on: workflow_dispatch\njobs:\n  refresh:\n    environment: update\n    steps:\n"
+            "      - run: true\n        env:\n          ID: ${{ secrets.UPDATE_APP_ID }}\n"
+        )
+        fake.environments = {"update": ["UPDATE_APP_ID", "UPDATE_APP_PRIVATE_KEY"]}
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("deletes it", out)
+
+    def test_half_a_held_pair_is_replaced_by_rotating(self):
+        # Without --rotate, setup keeps the held half and refuses to complete
+        # it from the shared pair, so the plain command would not fix this.
+        fake = self._hub_repo()
+        fake.environments = {"gradle-update": ["GRADLE_UPDATE_APP_ID"]}
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            "`repo setup --rotate --credential UPDATE_APP_ID=PATH --credential UPDATE_APP_PRIVATE_KEY=PATH "
+            f"{REPO}` replaces it with a whole one",
+            out,
+        )
+
+    def test_a_hub_on_its_own_names_needs_no_shared_pair(self):
+        fake = self._hub_repo()
+        fake.environments = {"gradle-update": ["GRADLE_UPDATE_APP_ID", "GRADLE_UPDATE_APP_PRIVATE_KEY"]}
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("update: environment 'update'", out)
+
     def test_a_batch_credential_kept_as_a_repository_secret_is_a_fix_naming_the_move(self):
         fake = self._hub_repo()
         fake.repo_secrets = ["GRADLE_UPDATE_PAT"]
@@ -3412,7 +3488,8 @@ class SecretsAuditTest(unittest.TestCase):
         self.assertIn("[FIX] rust-update: RUST_UPDATE_APP_ID is a repository secret", out)
         self.assertIn(
             "[FIX] rust-update: environment 'rust-update' holds no batch credential (RUST_UPDATE_PAT, or RUST_UPDATE_APP_ID and RUST_UPDATE_APP_PRIVATE_KEY), and RUST_UPDATE_APP_ID is only half of the App pair -- the batch opens its pull requests as GITHUB_TOKEN; "
-            f"`repo setup --credential RUST_UPDATE_PAT=PATH {REPO}` sets one",
+            "`repo setup --credential UPDATE_APP_ID=PATH --credential UPDATE_APP_PRIVATE_KEY=PATH "
+            f"{REPO}` sets one",
             out,
         )
 
@@ -3468,7 +3545,8 @@ class SecretsAuditTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn(
             "[FIX] npm-update: environment 'npm-update' holds no batch credential (NPM_UPDATE_PAT, or NPM_UPDATE_APP_ID and NPM_UPDATE_APP_PRIVATE_KEY) -- the batch opens its pull requests as GITHUB_TOKEN; "
-            f"`repo setup --credential NPM_UPDATE_PAT=PATH {REPO}` sets one",
+            "`repo setup --credential UPDATE_APP_ID=PATH --credential UPDATE_APP_PRIVATE_KEY=PATH "
+            f"{REPO}` sets one",
             out,
         )
         # Nothing was read from an environment that does not exist.

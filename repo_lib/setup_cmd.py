@@ -617,6 +617,7 @@ def _plan_credentials(repo, specs, rotate=False):
         held = {
             env: credentials.environment_secrets(repo, environments, env)
             for env in (
+                credentials.UPDATE_ENV,
                 *credentials.BATCH_HUBS,
                 credentials.COMMIT_ARTIFACT_ENV,
                 credentials.SCREENSHOTS_ENV,
@@ -1027,9 +1028,10 @@ def _plan_credentials(repo, specs, rotate=False):
         everything back."""
         found = credentials.callers(texts, prefix)
         unread = credentials.unread_mentions(texts, prefix)
+        mentioned = prefix if isinstance(prefix, str) else credentials.workflow_name(prefix)
         if unread:
             plan.unfixed.append(
-                f"{label}: {credentials.workflow_labels(unread)} mentions {prefix} in a shape "
+                f"{label}: {credentials.workflow_labels(unread)} mentions {mentioned} in a shape "
                 f"this cannot read as a "
                 f"caller -- whether it is used there cannot be told, so nothing is deleted; write "
                 f"the caller as a job-level `uses:`, or delete the credential by hand"
@@ -1054,15 +1056,31 @@ def _plan_credentials(repo, specs, rotate=False):
             merge_ref_now = credentials.merge_ref_callers(texts_now, prefix)
             if credentials.unread_mentions(texts_now, prefix):
                 return (
-                    f"a workflow now mentions {prefix} in a shape this cannot read as a caller",
+                    f"a workflow now mentions {mentioned} in a shape this cannot read as a caller",
                     callers_now,
                     merge_ref_now,
                 )
             return None, callers_now, merge_ref_now
 
         if not found:
+            # Nothing calls the workflow, but one that reads a secret itself
+            # still uses it: this neither deletes nor places it.
+            naming = credentials.workflows_naming(texts, names)
+            if naming:
+                reads = f"{credentials.workflow_labels(naming)} reads the credential directly"
+                for name in names:
+                    if name in given:
+                        line = f"{label}: {name} not set -- {reads}, so it is left as is"
+                        plan.lines.append(line)
+                        plan.always_report.append(line)
+                    elif name in repo_secrets or name in env_secrets:
+                        plan.lines.append(f"{label}: {name} kept -- {reads}")
+                return
 
             def still_unused():
+                naming_now = credentials.workflows_naming(reread(), names)
+                if naming_now:
+                    return f"{credentials.workflow_labels(naming_now)} now reads one of them"
                 reason, callers_now, _merge_ref_now = now()
                 if reason is None and callers_now:
                     reason = (
@@ -1076,7 +1094,7 @@ def _plan_credentials(repo, specs, rotate=False):
                 names,
                 listed,
                 env_secrets,
-                f"no workflow here calls {prefix.rstrip('/')}, so nothing uses it",
+                f"no workflow here calls {credentials.workflow_name(prefix)}, so nothing uses it",
                 still_unused,
             )
             return
@@ -1126,18 +1144,71 @@ def _plan_credentials(repo, specs, rotate=False):
             label, listed, moves_before, lines_before, still_inherits, usable, "the credential", merge_ref
         )
 
+    # The batches' shared pair. Missing, it is a finding only where a batch
+    # that reads it runs: elsewhere the hub's own names still serve.
+    label = credentials.UPDATE_ENV
+    listed, env_secrets = held[label]
+    in_reach = {*given, *repo_secrets, *env_secrets}
+    if credentials.update_required(texts) or in_reach & set(credentials.UPDATE_CREDENTIALS):
+        settle(
+            label,
+            credentials.UPDATE_CREDENTIALS,
+            credentials.UPDATE_WORKFLOWS,
+            listed,
+            env_secrets,
+            listed or label,
+            credentials.update_usable,
+            lambda held_after: [n for n in credentials.UPDATE_CREDENTIALS if n not in held_after],
+        )
+
     for hub in credentials.BATCH_HUBS:
         pat, app_id, app_key = names = credentials.batch_credentials(hub)
         listed, env_secrets = held[hub]
 
-        def suggest(held_after, pat=pat, app_id=app_id, app_key=app_key):
+        if hub in credentials.SHARED_HUBS:
+            # The hub reads the shared pair, so its own names are strays --
+            # unless a workflow here reads one directly.
+            def still_unnamed(names=names):
+                naming_now = credentials.workflows_naming(reread(), names)
+                default_now = credentials.default_branch(repo)
+                if default_now != default:
+                    return f"the default branch is now '{default_now}', not '{default}'"
+                return f"{credentials.workflow_labels(naming_now)} now reads one of them" if naming_now else None
+
+            naming = credentials.workflows_naming(texts, names)
+            if not naming:
+                why = f"{hub} reads {' and '.join(credentials.UPDATE_CREDENTIALS)} instead"
+                unused(hub, names, listed, env_secrets, why, still_unnamed)
+            elif any(name in repo_secrets or name in env_secrets or name in given for name in names):
+                plan.unfixed.append(
+                    f"{hub}: {credentials.workflow_labels(naming)} reads the hub's own credential -- point it "
+                    f"at {' and '.join(credentials.UPDATE_CREDENTIALS)} in the '{credentials.UPDATE_ENV}' "
+                    f"environment; {', '.join(names)} left as is"
+                )
+            continue
+
+        # One pair for every batch: the shared one stands in for this hub's
+        # own names, unless the operator still supplies any of those: an id
+        # and a key from two Apps authenticate as neither, so the pair is
+        # never half filled. A half the environment already holds stays
+        # there without --rotate, so it holds the pair back the same way.
+        if (
+            credentials.callers(texts, credentials.hub_workflow(hub))
+            and credentials.update_usable(given)
+            and not any(name in given for name in names)
+            and (rotate or (app_id in env_secrets) == (app_key in env_secrets))
+        ):
+            given[app_id] = given[credentials.UPDATE_APP_ID]
+            given[app_key] = given[credentials.UPDATE_APP_PRIVATE_KEY]
+
+        def suggest(held_after, app_id=app_id, app_key=app_key):
             # The other half of a pair the environment already holds half
-            # of; otherwise the PAT, the simpler credential.
+            # of; otherwise the shared pair, which serves every batch.
             if app_id in held_after and app_key not in held_after:
                 return [app_key]
             if app_key in held_after and app_id not in held_after:
                 return [app_id]
-            return [pat]
+            return list(credentials.UPDATE_CREDENTIALS)
 
         settle(
             hub,

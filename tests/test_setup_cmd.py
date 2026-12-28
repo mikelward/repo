@@ -9708,7 +9708,7 @@ class CredentialsStepTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(
             "not fixed: gradle-update: environment 'gradle-update' holds no credential -- pass "
-            "--credential GRADLE_UPDATE_PAT=PATH to set one; GRADLE_UPDATE_PAT stays a "
+            "--credential UPDATE_APP_ID=PATH --credential UPDATE_APP_PRIVATE_KEY=PATH to set one; GRADLE_UPDATE_PAT stays a "
             "repository secret until then",
             err,
         )
@@ -10223,6 +10223,174 @@ class CredentialsStepTest(unittest.TestCase):
             fake.deleted_secrets,
             [("CI_COMMIT_ARTIFACT_TOKEN", None), ("CI_COMMIT_ARTIFACT_TOKEN", "ci-commit-artifact")],
         )
+
+    GO_INHERITING = INHERITING.replace("gradle-update", "go-update")
+    PAIR = {"UPDATE_APP_ID", "UPDATE_APP_PRIVATE_KEY"}
+
+    def _run_with_pair(self, fake, *args):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_id = _secret_file(tmp, "id.txt", b"123")
+            key = _secret_file(tmp, "app.pem", b"key")
+            return _run(
+                fake,
+                [
+                    "--force", "-v", "--no-rules", *args,
+                    "--credential", f"UPDATE_APP_ID={app_id}",
+                    "--credential", f"UPDATE_APP_PRIVATE_KEY={key}",
+                    REPO,
+                ],
+            )
+
+    def test_the_shared_pair_goes_in_the_update_environment(self):
+        fake = self._consumer(self.GO_INHERITING, hub="go-update")
+        code, out, err = self._run_with_pair(fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            fake.written_secrets,
+            [("UPDATE_APP_ID", REPO, "update", b"123"), ("UPDATE_APP_PRIVATE_KEY", REPO, "update", b"key")],
+        )
+
+    def test_the_shared_pair_also_fills_a_hubs_own_names(self):
+        # gradle-update still reads its own names, so one supplied pair has
+        # to serve both until it switches.
+        fake = self._consumer()
+        fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_PAT"}}
+        code, out, err = self._run_with_pair(fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            sorted((name, env, value) for name, _repo, env, value in fake.written_secrets),
+            [
+                ("GRADLE_UPDATE_APP_ID", "gradle-update", b"123"),
+                ("GRADLE_UPDATE_APP_PRIVATE_KEY", "gradle-update", b"key"),
+                ("UPDATE_APP_ID", "update", b"123"),
+                ("UPDATE_APP_PRIVATE_KEY", "update", b"key"),
+            ],
+        )
+        self.assertEqual(fake.deleted_secrets, [("GRADLE_UPDATE_PAT", "gradle-update")])
+
+    def test_a_hubs_own_supplied_value_wins_over_the_shared_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pat = _secret_file(tmp, "pat.txt", b"own")
+            fake = self._consumer()
+            code, out, err = self._run_with_pair(fake, "--credential", f"GRADLE_UPDATE_PAT={pat}")
+        self.assertEqual(code, 0, err)
+        self.assertIn(("GRADLE_UPDATE_PAT", REPO, "gradle-update", b"own"), fake.written_secrets)
+        self.assertNotIn("GRADLE_UPDATE_APP_ID", [name for name, *_ in fake.written_secrets])
+
+    def test_half_an_own_pair_is_not_completed_from_the_shared_one(self):
+        # The id may be another App's, which the shared key cannot sign for.
+        with tempfile.TemporaryDirectory() as tmp:
+            other = _secret_file(tmp, "other.txt", b"456")
+            fake = self._consumer()
+            code, out, err = self._run_with_pair(fake, "--credential", f"GRADLE_UPDATE_APP_ID={other}")
+        self.assertEqual(code, 1)
+        self.assertIn("gradle-update: GRADLE_UPDATE_APP_ID not set -- half a credential is not one", err)
+        self.assertNotIn("gradle-update", [env for _name, _repo, env, _value in fake.written_secrets])
+
+    def test_half_a_held_pair_is_not_completed_from_the_shared_one(self):
+        # Without --rotate the held half stays, so the other half would be
+        # another App's -- and the working PAT deleted for it.
+        for half in ("GRADLE_UPDATE_APP_ID", "GRADLE_UPDATE_APP_PRIVATE_KEY"):
+            with self.subTest(half=half):
+                fake = self._consumer()
+                fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_PAT", half}}
+                code, out, err = self._run_with_pair(fake)
+                self.assertEqual(code, 0, err)
+                self.assertEqual({env for _name, _repo, env, _value in fake.written_secrets}, {"update"})
+                self.assertEqual(fake.deleted_secrets, [])
+
+    def test_rotating_replaces_half_a_held_pair_with_the_whole_shared_one(self):
+        fake = self._consumer()
+        fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_PAT", "GRADLE_UPDATE_APP_ID"}}
+        code, out, err = self._run_with_pair(fake, "--rotate")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            sorted((name, value) for name, _repo, env, value in fake.written_secrets if env == "gradle-update"),
+            [("GRADLE_UPDATE_APP_ID", b"123"), ("GRADLE_UPDATE_APP_PRIVATE_KEY", b"key")],
+        )
+        self.assertEqual(fake.deleted_secrets, [("GRADLE_UPDATE_PAT", "gradle-update")])
+
+    def _direct_reader(self, prefix=""):
+        return (
+            "on: workflow_dispatch\njobs:\n  refresh:\n    environment: update\n    steps:\n"
+            f"      - run: true\n        env:\n          ID: ${{{{ secrets.{prefix}UPDATE_APP_ID }}}}\n"
+        )
+
+    def test_a_credential_a_workflow_reads_directly_is_kept(self):
+        for env, prefix in (("update", ""), ("gradle-update", "GRADLE_")):
+            with self.subTest(env=env):
+                fake = FakeGh()
+                fake.workflow_files = ["refresh.yml"]
+                fake.workflow_texts = {"refresh.yml": self._direct_reader(prefix)}
+                fake.env_secret_names = {env: {f"{prefix}UPDATE_APP_ID", f"{prefix}UPDATE_APP_PRIVATE_KEY"}}
+                code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+                self.assertEqual(code, 0, err)
+                self.assertEqual(fake.deleted_secrets, [])
+
+    def test_a_hubs_own_name_is_not_a_reader_of_the_shared_pair(self):
+        # GRADLE_UPDATE_APP_ID ends in UPDATE_APP_ID.
+        fake = FakeGh()
+        fake.workflow_files = ["refresh.yml"]
+        fake.workflow_texts = {"refresh.yml": self._direct_reader("GRADLE_")}
+        fake.env_secret_names = {"update": set(self.PAIR)}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual({name for name, _env in fake.deleted_secrets}, self.PAIR)
+
+    def test_a_direct_reader_appearing_while_the_plan_waited_keeps_the_pair(self):
+        fake = FakeGh()
+        fake.workflow_files = ["refresh.yml"]
+        fake.workflow_texts = {"refresh.yml": "jobs:\n  build:\n    steps:\n      - run: true\n"}
+        fake.workflow_texts_after_recheck = {"refresh.yml": self._direct_reader()}
+        fake.env_secret_names = {"update": set(self.PAIR)}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("refresh now reads one of them", err)
+        self.assertEqual(fake.deleted_secrets, [])
+
+    def test_the_shared_pair_is_not_set_where_no_batch_runs(self):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        code, out, err = self._run_with_pair(fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.written_secrets, [])
+        self.assertIn("update: UPDATE_APP_ID not set -- no workflow here calls mikelward/npm-update or", err)
+
+    def test_a_missing_shared_pair_is_not_fixed_only_where_a_batch_reads_it(self):
+        code, out, err = _run(
+            self._consumer(self.GO_INHERITING, hub="go-update"), ["--force", "--no-rules", REPO]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "not fixed: update: environment 'update' holds no credential -- pass --credential "
+            "UPDATE_APP_ID=PATH --credential UPDATE_APP_PRIVATE_KEY=PATH to set one",
+            err,
+        )
+        fake = self._consumer()
+        fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_APP_ID", "GRADLE_UPDATE_APP_PRIVATE_KEY"}}
+        code, out, err = _run(fake, ["--force", "-v", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("'update'", err)
+
+    def test_a_switched_hubs_own_names_are_deleted(self):
+        fake = self._consumer(self.GO_INHERITING, hub="go-update")
+        fake.env_secret_names = {"update": self.PAIR, "go-update": {"GO_UPDATE_PAT"}}
+        code, out, err = _run(fake, ["--force", "-v", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.deleted_secrets, [("GO_UPDATE_PAT", "go-update")])
+
+    def test_a_switched_hubs_own_name_that_a_workflow_reads_is_kept(self):
+        fake = self._consumer(self.GO_INHERITING, hub="go-update")
+        fake.workflow_files.append("refresh.yml")
+        fake.workflow_texts["refresh.yml"] = (
+            "on: workflow_dispatch\njobs:\n  refresh:\n    environment: go-update\n    steps:\n"
+            "      - run: true\n        env:\n          ID: ${{ secrets.GO_UPDATE_APP_ID }}\n"
+        )
+        fake.env_secret_names = {"update": self.PAIR, "go-update": {"GO_UPDATE_APP_ID"}}
+        code, out, err = _run(fake, ["--force", "-v", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("reads the hub's own credential -- point it at UPDATE_APP_ID", err)
+        self.assertEqual(fake.deleted_secrets, [])
 
     def test_a_pat_beside_the_app_pair_is_deleted(self):
         # The hubs try the App first, so a PAT left beside the pair only
