@@ -48,9 +48,9 @@ fixes it.
 The dependency batches share one credential, the update App's
 `UPDATE_APP_ID` and `UPDATE_APP_PRIVATE_KEY`, in an `update` environment:
 they all open pull requests as the same App, so an operator supplies it once
-and never per language. The hubs move to it one at a time, each only once
-every repository calling it holds the pair (`SHARED_HUBS`). Until a hub
-moves, the run also fills that hub's own `<HUB>_APP_ID` and
+and never per language. The hubs moved to it one at a time, each only once
+every repository calling it held the pair (`SHARED_HUBS`). For a hub that
+hasn't moved, only dwl-update now, the run also fills that hub's own `<HUB>_APP_ID` and
 `<HUB>_APP_PRIVATE_KEY` from the shared pair, unless a value for one of its
 own names is supplied or the environment holds half of that pair (half of
 one App's pair is never completed from another's; `--rotate` replaces both

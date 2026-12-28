@@ -20,7 +20,7 @@ in the environment, then delete the repository one.
 
 Every batch opens its pull requests as the same App, so they share one
 credential: `UPDATE_APP_ID` and `UPDATE_APP_PRIVATE_KEY`, in the `update`
-environment. A hub not in `SHARED_HUBS` yet still reads its own names from
+environment. A hub not in `SHARED_HUBS` still reads its own names from
 the environment named after it; `repo setup` fills those from the shared
 pair, so an operator only ever supplies the one.
 
@@ -58,7 +58,7 @@ UPDATE_CREDENTIALS = (UPDATE_APP_ID, UPDATE_APP_PRIVATE_KEY)
 UPDATE_ENV = "update"
 # The hubs whose workflow reads the shared pair. A hub joins only after every
 # repository calling it holds the pair, or its next run opens nothing.
-SHARED_HUBS = ("go-update",)
+SHARED_HUBS = ("npm-update", "gradle-update", "rust-update", "go-update")
 
 COMMIT_ARTIFACT_TOKEN = "CI_COMMIT_ARTIFACT_TOKEN"
 COMMIT_ARTIFACT_ENV = "ci-commit-artifact"

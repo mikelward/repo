@@ -12,7 +12,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from unittest.mock import patch
 
-from repo_lib import apps, event_policy, gh, rules, scaffold, setup_cmd, tag_rules
+from repo_lib import apps, credentials, event_policy, gh, rules, scaffold, setup_cmd, tag_rules
 from repo_lib.cli import main
 from tests.event_policy_fake import EventPolicyFake, standard_policy
 
@@ -9404,6 +9404,10 @@ class LanesCredentialStepTest(unittest.TestCase):
         )
 
 
+# As shipped; the class below narrows it.
+SHARED_HUBS = credentials.SHARED_HUBS
+
+
 class CredentialsStepTest(unittest.TestCase):
     """The fleet-credentials step: always on, it sets a supplied credential
     in the environment it belongs in, deletes the copies that leaves
@@ -9443,6 +9447,13 @@ class CredentialsStepTest(unittest.TestCase):
     SYNC_NAMING = SYNC_INHERITING.replace(
         "    secrets: inherit\n", "    secrets:\n      push-token: ${{ secrets.CI_COMMIT_ARTIFACT_TOKEN }}\n"
     )
+
+    def setUp(self):
+        # Most cases here are about a hub still on its own names, with
+        # gradle-update standing in for one: only go-update has switched.
+        patcher = patch.object(credentials, "SHARED_HUBS", ("go-update",))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _consumer(self, text=INHERITING, hub="gradle-update"):
         fake = FakeGh()
@@ -10465,6 +10476,16 @@ class CredentialsStepTest(unittest.TestCase):
         code, out, err = _run(fake, ["--force", "-v", "--no-rules", REPO])
         self.assertEqual(code, 0, err)
         self.assertEqual(fake.deleted_secrets, [("GO_UPDATE_PAT", "go-update")])
+
+    def test_every_dependency_batch_reads_the_shared_pair(self):
+        for hub in ("npm-update", "gradle-update", "rust-update", "go-update"):
+            with self.subTest(hub=hub), patch.object(credentials, "SHARED_HUBS", SHARED_HUBS):
+                fake = self._consumer(self.INHERITING.replace("gradle-update", hub), hub=hub)
+                own = set(credentials.batch_credentials(hub))
+                fake.env_secret_names = {"update": self.PAIR, hub: own}
+                code, out, err = _run(fake, ["--force", "-v", "--no-rules", REPO])
+                self.assertEqual(code, 0, err)
+                self.assertEqual(set(fake.deleted_secrets), {(name, hub) for name in own})
 
     def test_a_switched_hubs_own_name_that_a_workflow_reads_is_kept(self):
         fake = self._consumer(self.GO_INHERITING, hub="go-update")
