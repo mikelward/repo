@@ -562,8 +562,8 @@ def _plan_credentials(repo, specs, rotate=False):
 
     - a credential supplied by --credential is set in its environment when
       the repository uses the workflow that reads it -- a batch, by the
-      caller file `<hub>.yml`; the commit-back workflow, by a job calling
-      it -- and is otherwise left unset, with a line saying so;
+      caller file `<hub>.yml`; the commit-back and screenshot workflows,
+      by a job calling them -- and is otherwise left unset, with a line saying so;
     - a repository-level copy is deleted once the environment holds a
       usable credential (the PAT, or both halves of a batch's App pair),
       whether it already did or this run's write puts it there;
@@ -607,7 +607,12 @@ def _plan_credentials(repo, specs, rotate=False):
         default, texts = credentials.workflow_snapshot(repo, default_only=True)
         held = {
             env: credentials.environment_secrets(repo, environments, env)
-            for env in (*credentials.BATCH_HUBS, credentials.COMMIT_ARTIFACT_ENV, credentials.LANES_ENV)
+            for env in (
+                *credentials.BATCH_HUBS,
+                credentials.COMMIT_ARTIFACT_ENV,
+                credentials.SCREENSHOTS_ENV,
+                credentials.LANES_ENV,
+            )
         }
     except credentials.ReadError as e:
         plan.failed = True
@@ -907,6 +912,19 @@ def _plan_credentials(repo, specs, rotate=False):
         listed or label,
         lambda held_after: token in held_after,
         lambda held_after: [token],
+    )
+
+    label = credentials.SCREENSHOTS_ENV
+    listed, env_secrets = held[label]
+    settle(
+        label,
+        credentials.SCREENSHOTS_CREDENTIALS,
+        credentials.SCREENSHOTS_WORKFLOW,
+        listed,
+        env_secrets,
+        listed or label,
+        credentials.screenshots_usable,
+        lambda held_after: [n for n in credentials.SCREENSHOTS_CREDENTIALS if n not in held_after],
     )
 
     # The lanes App pair. An action step, not a called workflow: the

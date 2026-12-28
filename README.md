@@ -99,6 +99,9 @@ materialized only for the run. Three ways, cheapest first:
   empty output -- stops the run with the command's own error, before it
   touches a repository.
 
+  A value that is no secret, like the screenshots' public URL, can sit in the
+  config itself: `command: [echo, "https://pub-example.r2.dev"]`.
+
 - **Process substitution (no config, nothing on disk).** On the command line,
   hand `--credential` a process-substitution path -- the value streams through
   a pipe, never a file:
@@ -359,7 +362,9 @@ into their push filters and never rewrites them, so a default branch that
 changes afterward leaves both running on no merge at all. It also audits where secrets live. The fleet's shared credentials -- the
 weekly dependency batches' `<HUB>_PAT` (or `<HUB>_APP_ID` +
 `<HUB>_APP_PRIVATE_KEY` pair, for mikelward/npm-update, gradle-update,
-rust-update and dwl-update, which merges upstream dwl into its fork) and mikelward/ci-commit-artifact's `CI_COMMIT_ARTIFACT_TOKEN`
+rust-update and dwl-update, which merges upstream dwl into its fork) and mikelward/ci-commit-artifact's `CI_COMMIT_ARTIFACT_TOKEN`,
+and mikelward/ci-screenshots's `SCREENSHOT_DIFF_R2_TOKEN`,
+`SCREENSHOT_DIFF_R2_ACCOUNT_ID` and `SCREENSHOT_DIFF_R2_PUBLIC_URL`
 -- each belong in an environment named after the reusable workflow that
 reads them, because a secret passed to a reusable workflow, or inherited
 by one, reaches every job in it, a batch's untrusted update job included.
@@ -371,7 +376,7 @@ that passes its secrets by name (an environment credential never reaches
 it), a consumer whose environment holds none, a workflow that mentions the
 reusable workflow in a shape the audit cannot read as a caller ("cannot
 tell"), and a credential left behind by a workflow nothing here calls --
-for the batches and the commit-back workflow alike -- are each reported as
+for the batches, the commit-back and the screenshot workflow alike -- are each reported as
 `[FIX]` -- a finding `repo setup` closes, named with the command -- and
 every other repository-level secret is listed by name for review. The lanes
 App pair (`LANES_APP_ID` + `LANES_APP_PRIVATE_KEY`, which mikelward/lanes's
@@ -423,7 +428,7 @@ every public repository, allowing every event for those three workflows
 gains what it lacks). Its fleet-credentials step is always on: for
 each batch the repository runs (by whichever workflows call it from a job,
 whatever they are named, on the default branch) and for the
-commit-back workflow (by a job calling it), a value passed as
+commit-back and screenshot workflows (by a job calling them), a value passed as
 `--credential NAME=PATH` is set in the environment the name belongs in, the
 repository-level copy is deleted once the environment holds a usable
 credential, and a copy for a workflow the repository does not use is deleted
@@ -492,7 +497,7 @@ When the App's key is supplied that coverage is read *as the App* (the
 repo-scoped installation endpoint over an App JWT), so the precondition holds
 on a gh-auth token; otherwise it reads `user/installations`.
 Across a fleet:
-`repo list | xargs -n1 repo setup --force --credential NPM_UPDATE_PAT=pat.txt --credential GRADLE_UPDATE_PAT=pat.txt --credential RUST_UPDATE_PAT=pat.txt --credential DWL_UPDATE_PAT=pat.txt --credential CI_COMMIT_ARTIFACT_TOKEN=token.txt --credential LANES_APP_ID=app-id.txt --credential LANES_APP_PRIVATE_KEY=app.pem`.
+`repo list | xargs -n1 repo setup --force --credential NPM_UPDATE_PAT=pat.txt --credential GRADLE_UPDATE_PAT=pat.txt --credential RUST_UPDATE_PAT=pat.txt --credential DWL_UPDATE_PAT=pat.txt --credential CI_COMMIT_ARTIFACT_TOKEN=token.txt --credential SCREENSHOT_DIFF_R2_TOKEN=r2-token.txt --credential SCREENSHOT_DIFF_R2_ACCOUNT_ID=r2-account.txt --credential SCREENSHOT_DIFF_R2_PUBLIC_URL=r2-url.txt --credential LANES_APP_ID=app-id.txt --credential LANES_APP_PRIVATE_KEY=app.pem`.
 `repo cleanup` deletes the branches a repository has finished with. It exists
 because this fleet used to leave GitHub's "automatically delete head branches"
 off with nothing else sweeping up -- mikelward/simmo reached 192 branches, 184

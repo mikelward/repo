@@ -56,8 +56,8 @@ branch.
 It also audits where secrets live (new here; the shell source never did).
 The fleet's shared credentials -- the weekly dependency batches'
 `<HUB>_PAT` (or `<HUB>_APP_ID` + `<HUB>_APP_PRIVATE_KEY` pair), the
-screenshot commit-back token, and the lanes App pair (`LANES_APP_ID` +
-`LANES_APP_PRIVATE_KEY`) -- each belong in an environment named after
+screenshot commit-back token, the screenshot comments' three R2 settings,
+and the lanes App pair (`LANES_APP_ID` + `LANES_APP_PRIVATE_KEY`) -- each belong in an environment named after
 the reusable workflow or action that reads them, because a secret passed
 to a reusable workflow reaches the runner of every job in it, a batch's
 untrusted update job included, and a repository secret reaches every job
@@ -801,64 +801,88 @@ def audit_secrets(repo, ok, fix):
                 f"`repo setup {repo}` deletes them"
             )
 
-    # The commit-back workflow, audited the way its batch siblings are: by
-    # what calls it, with `repo setup`'s reading, so the two agree on a
-    # missing token, a token behind a caller naming its secrets, and a
-    # token nothing uses.
-    token = credentials.COMMIT_ARTIFACT_TOKEN
-    label = credentials.COMMIT_ARTIFACT_ENV
-    prefix = credentials.COMMIT_ARTIFACT_WORKFLOW
-    callers = credentials.callers(texts, prefix)
-    unread = credentials.unread_mentions(texts, prefix)
-    environment, env_secrets = environment_secrets(label)
-    if unread:
-        fix(
-            f"{label}: {credentials.workflow_labels(unread)} mentions {prefix} in a shape "
-            f"this cannot read as a "
-            f"caller -- whether the token is used there cannot be told; write the caller as a "
-            f"job-level `uses:` (`repo setup` moves or deletes nothing of its until then)"
-        )
-    elif not callers:
-        where = []
-        if token in repo_secrets:
-            where.append("as a repository secret")
-        if token in env_secrets:
-            where.append(f"in the '{environment}' environment")
-        if where:
+    # The commit-back and screenshot workflows, audited the way their batch
+    # siblings are: by what calls them, with `repo setup`'s reading, so the
+    # two agree on a missing credential, one behind a caller naming its
+    # secrets, and one nothing uses.
+    for label, prefix, names, noun, workflow, without in (
+        (
+            credentials.COMMIT_ARTIFACT_ENV,
+            credentials.COMMIT_ARTIFACT_WORKFLOW,
+            (credentials.COMMIT_ARTIFACT_TOKEN,),
+            "token",
+            "commit-back workflow",
+            "the commit-back workflow pushes as GITHUB_TOKEN, and a push it authors starts no "
+            "workflow run, so a pull request with drift wedges on checks that never arrive",
+        ),
+        (
+            credentials.SCREENSHOTS_ENV,
+            credentials.SCREENSHOTS_WORKFLOW,
+            credentials.SCREENSHOTS_CREDENTIALS,
+            "R2 credential",
+            "screenshot workflow",
+            "unless the caller names them, its pull request comments link to screenshots instead of "
+            "showing them",
+        ),
+    ):
+        callers = credentials.callers(texts, prefix)
+        unread = credentials.unread_mentions(texts, prefix)
+        environment, env_secrets = environment_secrets(label)
+        as_repository = [name for name in names if name in repo_secrets]
+        in_environment = [name for name in names if name in env_secrets]
+        # What a command has to name: setup places a credential whole, so
+        # one part of it moves only with every part the environment lacks.
+        lacking = [name for name in names if name not in in_environment]
+        if unread:
             fix(
-                f"{token} {' and '.join(where)}, but no workflow here calls "
-                f"{prefix.rstrip('/')} -- `repo setup {repo}` deletes it"
+                f"{label}: {credentials.workflow_labels(unread)} mentions {prefix} in a shape "
+                f"this cannot read as a "
+                f"caller -- whether the {noun} is used there cannot be told; write the caller as a "
+                f"job-level `uses:` (`repo setup` moves or deletes nothing of its until then)"
             )
-    else:
+            continue
+        if not callers:
+            for name in names:
+                where = []
+                if name in as_repository:
+                    where.append("as a repository secret")
+                if name in in_environment:
+                    where.append(f"in the '{environment}' environment")
+                if where:
+                    fix(
+                        f"{name} {' and '.join(where)}, but no workflow here calls "
+                        f"{prefix.rstrip('/')} -- `repo setup {repo}` deletes it"
+                    )
+            continue
         inherits = True
         for caller, verdict in sorted(callers.items()):
             if not verdict:
                 inherits = False
                 fix(
                     f"{label}: {credentials.workflow_label(caller)} passes its secrets by name, "
-                    f"so a token in the '{label}' "
-                    f"environment never reaches the commit-back workflow -- convert the caller to "
+                    f"so a {noun} in the '{label}' "
+                    f"environment never reaches the {workflow} -- convert the caller to "
                     f"`secrets: inherit`"
                 )
-        if token in repo_secrets:
+        for name in as_repository:
             # Reported even when the environment already holds a copy: the
             # repository one is what reaches every job of every workflow.
             fix(
-                f"{token} is a repository secret, which reaches every job of every workflow -- "
-                f"{move_command([token])} moves it into the '{label}' environment"
+                f"{name} is a repository secret, which reaches every job of every workflow -- "
+                f"{move_command(lacking or [name])} moves it into the '{label}' environment"
             )
-        if token in env_secrets:
-            if token not in repo_secrets and inherits:
-                ok(f"{label}: the token lives in the '{label}' environment")
-        elif token not in repo_secrets:
+        if not lacking:
+            if not as_repository and inherits:
+                ok(f"{label}: the {noun} lives in the '{label}' environment")
+            continue
+        missing = [name for name in lacking if name not in as_repository]
+        if missing:
             fix(
-                f"{label}: environment '{label}' holds no {token} -- the commit-back workflow "
-                f"pushes as GITHUB_TOKEN, and a push it authors starts no workflow run, so a "
-                f"pull request with drift wedges on checks that never arrive; "
-                f"{move_command([token])} sets one"
+                f"{label}: environment '{label}' holds no {', '.join(missing)} -- {without}; "
+                f"{move_command(lacking)} sets {'one' if len(names) == 1 else 'what is missing'}"
             )
 
-    # The lanes App credential, audited the way the token above is -- with
+    # The lanes App credential, audited the way the two above are -- with
     # one difference the action's shape forces: an environment secret
     # reaches a step through the job's own `environment:` declaration, not
     # through `secrets: inherit`, so that declaration is what each

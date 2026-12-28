@@ -9868,6 +9868,94 @@ class CredentialsStepTest(unittest.TestCase):
         )
         self.assertEqual(fake.deleted_secrets, [("CI_COMMIT_ARTIFACT_TOKEN", None)])
 
+    SHOTS_INHERITING = (
+        "jobs:\n"
+        "  shots:\n"
+        "    uses: mikelward/ci-screenshots/.github/workflows/post-screenshot-diff.yml@main\n"
+        "    secrets: inherit\n"
+    )
+    R2 = {
+        "SCREENSHOT_DIFF_R2_TOKEN": b"example-token",
+        "SCREENSHOT_DIFF_R2_ACCOUNT_ID": b"example-account",
+        "SCREENSHOT_DIFF_R2_PUBLIC_URL": b"https://pub-example.r2.dev",
+    }
+
+    def _setup_shots(self, fake, names=None, extra=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = ["--force", "-v", "--no-rules", *extra]
+            for name in self.R2 if names is None else names:
+                args += ["--credential", f"{name}={_secret_file(tmp, name, self.R2[name])}"]
+            return _run(fake, [*args, REPO])
+
+    def _shots(self, text=SHOTS_INHERITING):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        fake.workflow_texts = {"ci.yml": text}
+        return fake
+
+    def test_the_screenshot_settings_are_set_where_the_workflow_is_called(self):
+        # The repository copy of the token goes; the environment is where
+        # only the publishing job reads it.
+        fake = self._shots()
+        fake.secret_names = {"SCREENSHOT_DIFF_R2_TOKEN"}
+        code, out, err = self._setup_shots(fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            fake.written_secrets,
+            [(name, REPO, "ci-screenshots", value) for name, value in self.R2.items()],
+        )
+        self.assertEqual(fake.deleted_secrets, [("SCREENSHOT_DIFF_R2_TOKEN", None)])
+        # A second pass finds them there and writes nothing.
+        fake.written_secrets.clear()
+        code, out, err = self._setup_shots(fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.written_secrets, [])
+
+    def test_one_screenshot_setting_is_rotated_without_the_others(self):
+        fake = self._shots()
+        fake.env_secret_names = {"ci-screenshots": set(self.R2)}
+        code, out, err = self._setup_shots(fake, ["SCREENSHOT_DIFF_R2_TOKEN"], ["--rotate"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            fake.written_secrets,
+            [("SCREENSHOT_DIFF_R2_TOKEN", REPO, "ci-screenshots", b"example-token")],
+        )
+
+    def test_the_screenshot_settings_are_not_set_where_nothing_uses_them(self):
+        fake = self._shots("jobs:\n  build:\n    steps:\n      - run: true\n")
+        code, out, err = self._setup_shots(fake)
+        self.assertEqual(code, 0, err)
+        for name in self.R2:
+            self.assertIn(
+                f"ci-screenshots: {name} not set -- no workflow here calls mikelward/ci-screenshots", err
+            )
+        self.assertEqual(fake.written_secrets, [])
+
+    def test_incomplete_screenshot_settings_name_what_is_missing_and_set_nothing(self):
+        fake = self._shots()
+        code, out, err = self._setup_shots(fake, ["SCREENSHOT_DIFF_R2_TOKEN"])
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "not fixed: ci-screenshots: environment 'ci-screenshots' holds no credential -- pass "
+            "--credential SCREENSHOT_DIFF_R2_ACCOUNT_ID=PATH --credential SCREENSHOT_DIFF_R2_PUBLIC_URL=PATH",
+            err,
+        )
+        self.assertEqual(fake.written_secrets, [])
+
+    def test_the_screenshot_settings_wait_for_a_caller_that_names_its_secrets(self):
+        fake = self._shots(
+            self.SHOTS_INHERITING.replace(
+                "    secrets: inherit\n",
+                "    secrets:\n      r2-token: ${{ secrets.SCREENSHOT_DIFF_R2_TOKEN }}\n",
+            )
+        )
+        fake.secret_names = {"SCREENSHOT_DIFF_R2_TOKEN"}
+        code, out, err = self._setup_shots(fake)
+        self.assertEqual(code, 1)
+        self.assertIn("not fixed: ci-screenshots: ci passes its secrets by name", err)
+        self.assertEqual(fake.written_secrets, [])
+        self.assertEqual(fake.deleted_secrets, [])
+
     def test_the_commit_back_token_stays_while_any_caller_names_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = _secret_file(tmp, "token.txt")
