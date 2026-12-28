@@ -33,8 +33,19 @@ class LanesPublishingTest(unittest.TestCase):
         for step in checkouts:
             self.assertIn("format('refs/pull/{0}/merge'", step["with"]["ref"])
 
-    def test_the_required_lanes_job_is_never_skipped(self):
-        self.assertEqual(JOBS["lanes"]["if"], "always()")
+    def test_finalize_publishes_a_verdict_however_the_other_jobs_ended(self):
+        finalize = JOBS["finalize"]
+        self.assertIn("!cancelled()", finalize["if"])
+        self.assertEqual(set(finalize["needs"]), set(JOBS) - {"finalize"})
+        results = next(step["with"]["results"] for step in finalize["steps"] if "results" in step.get("with", {}))
+        for name in set(finalize["needs"]) - {"init", "classify"}:
+            self.assertIn(f"{name}=${{{{ needs.{name}.result }}}}", results)
+
+    def test_a_pull_request_starts_one_run_from_mains_copy(self):
+        # PyYAML reads the bare key `on` as True.
+        triggers = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))[True]
+        self.assertIn("pull_request_target", triggers)
+        self.assertNotIn("pull_request", triggers)
 
 
 if __name__ == "__main__":
