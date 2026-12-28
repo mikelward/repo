@@ -1,4 +1,5 @@
 import base64
+import datetime
 import urllib.parse
 import hashlib
 import json
@@ -187,6 +188,11 @@ def _review_thread(login, body, n, resolved=False):
     }
 
 
+def _days_ago(days):
+    when = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 class FakeGh:
     """Models one repository's GitHub state for repo_lib.gh.run/try_run/
     run_with_input, closely enough to exercise repo_lib.rules, apps, and
@@ -200,6 +206,9 @@ class FakeGh:
     def __init__(self):
         self.calls = []
         self.requests_left = 5000
+        # When every scaffold pull request's head was committed; None fails
+        # the read.
+        self.pull_head_date = _days_ago(0)
         # The pull_request_target Actions policy (repo_lib.event_policy).
         self.events = EventPolicyFake()
         # -- ruleset step state (unchanged) --
@@ -1315,6 +1324,10 @@ class FakeGh:
             return json.dumps({"object": {"sha": sha}})
 
         m = _SCAFFOLD_COMMIT_RE.match(endpoint)
+        if m and method is None and jq == ".committer.date":
+            if self.pull_head_date is None:
+                raise gh.GhError("gh: HTTP 500: Internal Server Error\n")
+            return self.pull_head_date + "\n"
         if m and method is None and jq is None:
             if self.bootstrap_commit_read_fails:
                 raise gh.GhError("gh: HTTP 500: Internal Server Error\n")
@@ -14351,6 +14364,67 @@ class BootstrapStepTest(unittest.TestCase):
         self.assertIn("Re-run the workflow on the pull request", err)
         self.assertNotIn("waits:", err)
         self.assertEqual(fake.merged_pulls, [])
+
+    def _blocked_with_no_check_runs(self, committed):
+        """An update to a pinned file, so the pull request adds no workflow
+        of its own; `codex` is a status, which GitHub keeps."""
+        fake = FakeGh()
+        fake.bootstrap_existing_paths = set()
+        fake.bootstrap_open_pulls = self._OPEN_11
+        fake.statuses = {"prhead11": [("codex", "success")]}
+        fake.pull_head_date = committed
+        fake.pulls = {11: {"mergeable_state": "blocked"}}
+        fake.effective_rules = [
+            {
+                "type": "required_status_checks",
+                "parameters": {"required_status_checks": [{"context": "lanes"}]},
+            }
+        ]
+        return fake
+
+    def _without_own_workflows(self):
+        return patch.object(scaffold, "CHECK_PUBLISHERS", {})
+
+    def test_a_pull_request_whose_check_results_expired_is_replaced(self):
+        fake = self._blocked_with_no_check_runs(_days_ago(5))
+        with self._without_own_workflows():
+            code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.closed_pulls, [11])
+        self.assertEqual(len(fake.created_pulls), 1)
+        self.assertEqual(fake.merged_pulls, [])
+
+    def test_a_pull_request_adding_workflows_whose_results_expired_is_replaced(self):
+        fake = self._blocked_with_no_check_runs(_days_ago(5))
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.closed_pulls, [11])
+        self.assertEqual(len(fake.created_pulls), 1)
+
+    def test_a_recent_pull_request_with_no_check_results_is_not_replaced(self):
+        fake = self._blocked_with_no_check_runs(_days_ago(1))
+        with self._without_own_workflows():
+            code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("nothing is running there", err)
+        self.assertEqual(fake.closed_pulls, [])
+
+    def test_an_old_pull_request_with_other_results_is_not_replaced(self):
+        # Results are still there, so `lanes` is missing for another reason.
+        fake = self._blocked_with_no_check_runs(_days_ago(5))
+        fake.check_runs = {"prhead11": ["zizmor"]}
+        with self._without_own_workflows():
+            code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertEqual(fake.closed_pulls, [])
+
+    def test_a_commit_date_that_cannot_be_read_fails_the_step(self):
+        fake = self._blocked_with_no_check_runs(None)
+        with self._without_own_workflows():
+            code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("could not read when", err)
+        self.assertEqual(fake.closed_pulls, [])
 
     def test_a_blocked_pull_request_is_held_on_a_foreign_required_check_that_never_ran(self):
         # A check beyond the standard is required, kept as the floor, and

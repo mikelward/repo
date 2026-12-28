@@ -122,6 +122,7 @@ attempting the write at all (see its own docstring, mikelward/repo#18).
 """
 
 import base64
+import datetime
 import hashlib
 import json
 import re
@@ -1368,6 +1369,7 @@ def assess_gap_pull_request(repo, pr, plan):
     except gh.GhError as e:
         error_lines(f"could not read the check runs on pull request #{pr.number}'s head:", e.stderr)
         return None
+    nothing_ran = not out.strip()
     running, failed, passed = [], [], []
     for line in out.splitlines():
         if not line.strip():
@@ -1446,6 +1448,12 @@ def assess_gap_pull_request(repo, pr, plan):
             )
         unrun = sorted(check for check, path in expected.items() if runs.get(path) != "succeeded")
         if unrun:
+            if nothing_ran:
+                expired = _check_runs_expired(repo, head_sha)
+                if expired is None:
+                    return None
+                if expired:
+                    return GapPullRequestState("stale", _EXPIRED_REASON, head_sha)
             return GapPullRequestState(
                 "wait",
                 f"{_quoted(unrun)} has not succeeded as a run of its own workflow from it yet",
@@ -1499,6 +1507,12 @@ def assess_gap_pull_request(repo, pr, plan):
                 e.detail,
             )
             return None
+        if unsatisfied and nothing_ran:
+            expired = _check_runs_expired(repo, head_sha)
+            if expired is None:
+                return None
+            if expired:
+                return GapPullRequestState("stale", _EXPIRED_REASON, head_sha)
         if unsatisfied:
             # Nothing is running on this head (a run still going, or a
             # pending status -- the codex sweep's "waiting" -- was a wait
@@ -1573,6 +1587,34 @@ def assess_gap_pull_request(repo, pr, plan):
         f"{_quoted(passed)} passed on it" if passed else "nothing reports on it and GitHub calls it mergeable",
         head_sha,
     )
+
+
+# How long a head's check runs can be counted on. `repo setup` has GitHub keep
+# Actions results for 2 days (setup_cmd.ACTIONS_ARTIFACT_RETENTION_DAYS), and
+# the check runs go with them.
+_CHECK_RUNS_KEPT = datetime.timedelta(days=2)
+
+
+def _check_runs_expired(repo, head_sha):
+    """Whether `head_sha`, which has no check runs, is old enough for GitHub
+    to have deleted the ones it had. None with the failure already reported."""
+    ok, raw = gh.try_run(["api", f"repos/{repo}/git/commits/{head_sha}", "--jq", ".committer.date"])
+    if not ok:
+        error_lines(f"could not read when {head_sha[:7]} was committed on {repo}:", raw)
+        return None
+    try:
+        committed = datetime.datetime.strptime(raw.strip(), "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.timezone.utc
+        )
+    except ValueError:
+        error(f"could not read when {head_sha[:7]} was committed on {repo}: unexpected response")
+        return None
+    return datetime.datetime.now(datetime.timezone.utc) - committed > _CHECK_RUNS_KEPT
+
+
+# A head whose results are gone can never satisfy a check again, so it is
+# replaced: the fresh commit gets fresh runs.
+_EXPIRED_REASON = "it has no check results, and GitHub deletes them after 2 days"
 
 
 def _quoted(names):

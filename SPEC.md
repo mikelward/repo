@@ -445,9 +445,13 @@ pull request itself adds has a successful Actions run from its head
 from anywhere; one whose newest run completed without success is held
 for a person, since waiting changes nothing), the pull request is not a
 draft and GitHub reports it
-mergeable -- a pull request nothing runs on at all, a gap of only
+mergeable. A head whose check results GitHub has deleted (it has no check
+runs and is more than 2 days old, the retention this tool sets) while a
+required check, or a run of a workflow it adds, is missing, is stale like
+any other: nothing would ever report on it again, and a fresh pull request
+gets fresh runs. A pull request nothing runs on at all, a gap of only
 `AGENTS.md` on a repository whose own workflows skip that diff, merges on
-GitHub's word alone rather than waiting forever -- and it merges by API with
+GitHub's word alone rather than waiting forever. It merges by API with
 the head sha it read, so a head that moved is a refusal, not a merge --
 and delete-branch-on-merge is turned on before the merge where it is
 off, so GitHub deletes the merged branch as part of the merge itself: the
