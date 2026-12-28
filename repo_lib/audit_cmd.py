@@ -698,6 +698,51 @@ def audit_secrets(repo, ok, fix):
         flags = " ".join(f"--credential {name}=PATH" for name in names)
         return f"`repo setup {flags} {repo}`"
 
+    def check_policy(label, environment, prefix, workflow, inherits):
+        """Which branches reach the environment a called workflow's
+        credential is in, asked only once the credential is there: placing
+        it is what `repo setup` restricts the environment as part of. The
+        default branch's callers only, as setup reads them."""
+        trusted = credentials.on_default_branch(texts)
+        if environment is None or not credentials.callers(trusted, prefix):
+            return
+        try:
+            policy = credentials.environment_branch_policy(repo, environment)
+        except credentials.ReadError as e:
+            error_lines(e.message, e.detail)
+            raise SystemExit(1)
+        wrong = credentials.branch_policy_verdict(policy, default)
+        refused = credentials.merge_ref_callers(trusted, prefix)
+        ran = f"{credentials.workflow_labels(refused)} runs on {credentials.MERGE_REF_RUNS}"
+        if refused and (wrong is None or policy == []):
+            fix(
+                f"{label}: {ran}, which environment '{environment}' refuses, so the credential never "
+                f"reaches the {workflow} there -- run it on another event"
+            )
+        elif refused:
+            fix(
+                f"{label}: environment '{environment}' {wrong}, and {ran}, which a restricted "
+                f"environment refuses -- run it on another event, then "
+                + (
+                    f"`repo setup {repo}` restricts it to '{default}'"
+                    if policy == "open"
+                    else f"restrict it to '{default}' in the environment's settings (`repo setup` "
+                    f"rewrites no policy someone set)"
+                )
+            )
+        elif wrong is None:
+            ok(f"{label}: environment '{environment}' admits only the trusted base branch")
+        elif credentials.restrictable(policy):
+            fix(
+                f"{label}: environment '{environment}' {wrong} -- `repo setup {repo}` restricts it to "
+                f"'{default}'" + ("" if inherits else " once every caller passes `secrets: inherit`")
+            )
+        else:
+            fix(
+                f"{label}: environment '{environment}' {wrong} -- restrict it to '{default}' in the "
+                f"environment's settings (`repo setup` rewrites no policy someone set)"
+            )
+
     # Every workflow is read, on every branch: a batch's caller is
     # whichever file calls it from a job -- the fleet names it `<hub>.yml`,
     # but GitHub runs any name, from any branch a push lands on -- and a
@@ -755,6 +800,7 @@ def audit_secrets(repo, ok, fix):
         if in_environment:
             if not as_repository and inherits is True:
                 ok(f"{hub}: the batch credential lives in the '{hub}' environment")
+            check_policy(hub, environment, credentials.hub_workflow(hub), "batch", inherits)
         elif not credentials.usable(set(repo_secrets) | set(env_secrets), hub):
             # No usable credential anywhere. A whole credential at repository
             # level still opens the batch's pull requests (through `inherit`),
@@ -874,6 +920,7 @@ def audit_secrets(repo, ok, fix):
         if not lacking:
             if not as_repository and inherits:
                 ok(f"{label}: the {noun} lives in the '{label}' environment")
+            check_policy(label, environment, prefix, workflow, inherits)
             continue
         missing = [name for name in lacking if name not in as_repository]
         if missing:

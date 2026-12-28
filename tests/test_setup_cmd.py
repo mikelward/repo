@@ -9264,6 +9264,7 @@ class CredentialsStepTest(unittest.TestCase):
     rest of setup's does); a dry run prints it to stdout."""
 
     INHERITING = (
+        "on:\n  schedule:\n    - cron: '0 6 * * 3'\n  workflow_dispatch:\n"
         "jobs:\n"
         "  update:\n"
         "    uses: mikelward/gradle-update/.github/workflows/gradle-update.yml@main\n"
@@ -9279,6 +9280,7 @@ class CredentialsStepTest(unittest.TestCase):
     )
     RUST_INHERITING = INHERITING.replace("gradle-update", "rust-update")
     SYNC_INHERITING = (
+        "on:\n  push:\n    branches: [main]\n  pull_request_target:\n"
         "jobs:\n"
         "  build:\n"
         "    steps:\n"
@@ -9579,6 +9581,7 @@ class CredentialsStepTest(unittest.TestCase):
             path = _secret_file(tmp, "pat.txt", b"ghp_example")
             fake = self._consumer()
             fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_PAT"}}
+            fake.env_policies = {"gradle-update": ["main"]}
             fake.check_runs = {fake.default_head_sha: ["lanes", "codex", "zizmor"]}
             code, out, err = _run(
                 fake, ["--no-rules", "--credential", f"GRADLE_UPDATE_PAT={path}", REPO]
@@ -9869,6 +9872,7 @@ class CredentialsStepTest(unittest.TestCase):
         self.assertEqual(fake.deleted_secrets, [("CI_COMMIT_ARTIFACT_TOKEN", None)])
 
     SHOTS_INHERITING = (
+        "on:\n  pull_request_target:\n"
         "jobs:\n"
         "  shots:\n"
         "    uses: mikelward/ci-screenshots/.github/workflows/post-screenshot-diff.yml@main\n"
@@ -9910,6 +9914,126 @@ class CredentialsStepTest(unittest.TestCase):
         code, out, err = self._setup_shots(fake)
         self.assertEqual(code, 0, err)
         self.assertEqual(fake.written_secrets, [])
+
+    def test_every_called_workflows_environment_is_restricted_before_the_credential_goes_in(self):
+        for text, hub, name in (
+            (self.INHERITING, "gradle-update", "GRADLE_UPDATE_PAT"),
+            (self.SYNC_INHERITING, "ci-commit-artifact", "CI_COMMIT_ARTIFACT_TOKEN"),
+        ):
+            with self.subTest(hub), tempfile.TemporaryDirectory() as tmp:
+                path = _secret_file(tmp, "token.txt", b"example")
+                fake = self._consumer(text, hub="caller")
+                fake.secret_names = {name}
+                code, out, err = _run(
+                    fake, ["--force", "--no-rules", "--credential", f"{name}={path}", REPO]
+                )
+                self.assertEqual(code, 0, err)
+                self.assertEqual(fake.env_policies[hub], ["main"])
+                restrict = next(
+                    i for i, c in enumerate(fake.calls)
+                    if c[1:3] == ["--method", "POST"] and "deployment-branch-policies" in c[3]
+                )
+                _put, write, delete = self._order(fake)
+                self.assertLess(restrict, write)
+                self.assertLess(write, delete)
+
+    def test_the_screenshot_environment_is_restricted(self):
+        fake = self._shots()
+        code, out, err = self._setup_shots(fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.env_policies["ci-screenshots"], ["main"])
+
+    def test_an_open_environment_already_holding_a_credential_is_restricted(self):
+        fake = self._consumer()
+        fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_PAT"}}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.env_policies["gradle-update"], ["main"])
+        # Once more finds it done.
+        fake.env_puts.clear()
+        code, out, err = _run(fake, ["--no-rules", REPO])
+        self.assertEqual((code, out + err), (0, ""))
+        self.assertEqual(fake.env_puts, [])
+
+    def test_a_failed_restriction_places_no_called_workflows_credential(self):
+        fake = self._shots()
+        fake.secret_names = {"SCREENSHOT_DIFF_R2_TOKEN"}
+        fake.restrict_fails = {"ci-screenshots"}
+        code, out, err = self._setup_shots(fake)
+        self.assertEqual(code, 1)
+        self.assertEqual(fake.written_secrets, [])
+        self.assertEqual(fake.deleted_secrets, [])
+
+    def test_a_policy_someone_set_holds_a_called_workflows_credential(self):
+        fake = self._consumer()
+        fake.secret_names = {"GRADLE_UPDATE_PAT"}
+        fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_PAT"}}
+        fake.env_policies = {"gradle-update": ["release/*"]}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("a policy someone set is not rewritten", err)
+        self.assertEqual(fake.env_policies["gradle-update"], ["release/*"])
+        self.assertEqual(fake.deleted_secrets, [])
+
+    def test_a_caller_the_restriction_would_refuse_keeps_the_environment_open(self):
+        # A run on any of these reports a ref that isn't the default
+        # branch, and the job is refused before a step runs.
+        for event in ("pull_request", "pull_request_review", "merge_group", "workflow_call"):
+            with self.subTest(event), tempfile.TemporaryDirectory() as tmp:
+                path = _secret_file(tmp, "token.txt", b"example")
+                text = self.SYNC_INHERITING.replace("pull_request_target", event)
+                fake = self._consumer(text, hub="caller")
+                fake.secret_names = {"CI_COMMIT_ARTIFACT_TOKEN"}
+                code, out, err = _run(
+                    fake,
+                    ["--force", "--no-rules", "--credential", f"CI_COMMIT_ARTIFACT_TOKEN={path}", REPO],
+                )
+                self.assertEqual(code, 1)
+                self.assertIn("environment 'ci-commit-artifact' not restricted to 'main' -- caller runs on", err)
+                # The credential still moves, as it reaches the caller there.
+                self.assertEqual([w[0] for w in fake.written_secrets], ["CI_COMMIT_ARTIFACT_TOKEN"])
+                self.assertEqual(fake.deleted_secrets, [("CI_COMMIT_ARTIFACT_TOKEN", None)])
+                self.assertIsNone(fake.env_policies.get("ci-commit-artifact"))
+
+    def test_a_restricted_environment_keeps_the_copy_a_refused_caller_reads(self):
+        fake = self._consumer(self.SYNC_INHERITING.replace("pull_request_target", "pull_request"), hub="caller")
+        fake.secret_names = {"CI_COMMIT_ARTIFACT_TOKEN"}
+        fake.env_secret_names = {"ci-commit-artifact": {"CI_COMMIT_ARTIFACT_TOKEN"}}
+        fake.env_policies = {"ci-commit-artifact": ["main"]}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("never reaches it", err)
+        self.assertEqual(fake.deleted_secrets, [])
+
+    def test_a_custom_policy_keeps_the_copy_a_refused_caller_reads(self):
+        fake = self._consumer(self.SYNC_INHERITING.replace("pull_request_target", "pull_request"), hub="caller")
+        fake.secret_names = {"CI_COMMIT_ARTIFACT_TOKEN"}
+        fake.env_secret_names = {"ci-commit-artifact": {"CI_COMMIT_ARTIFACT_TOKEN"}}
+        fake.env_policies = {"ci-commit-artifact": ["release/*"]}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("a policy someone set is not rewritten; CI_COMMIT_ARTIFACT_TOKEN stays as is", err)
+        self.assertEqual(fake.deleted_secrets, [])
+
+    def test_a_policy_changed_meanwhile_holds_a_refused_callers_move(self):
+        fake = self._consumer(self.SYNC_INHERITING.replace("pull_request_target", "pull_request"), hub="caller")
+        fake.secret_names = {"CI_COMMIT_ARTIFACT_TOKEN"}
+        fake.env_secret_names = {"ci-commit-artifact": {"CI_COMMIT_ARTIFACT_TOKEN"}}
+        fake.env_policies_after_read = {"ci-commit-artifact": (2, ["main"])}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("changed its branch policy since the plan was built", err)
+        self.assertEqual(fake.deleted_secrets, [])
+
+    def test_a_caller_moved_to_a_pull_request_meanwhile_is_not_shut_out(self):
+        fake = self._consumer()
+        fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_PAT"}}
+        fake.workflow_texts_after_recheck = {
+            "gradle-update.yml": self.INHERITING.replace("schedule:\n    - cron: '0 6 * * 3'", "pull_request:")
+        }
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIsNone(fake.env_policies.get("gradle-update"))
 
     def test_one_screenshot_setting_is_rotated_without_the_others(self):
         fake = self._shots()
@@ -10096,6 +10220,7 @@ class CredentialsStepTest(unittest.TestCase):
             fake = self._consumer(self.RUST_INHERITING, hub="rust-update")
             fake.secret_names = {"RUST_UPDATE_APP_PRIVATE_KEY"}
             fake.env_secret_names = {"rust-update": {"RUST_UPDATE_APP_ID"}}
+            fake.env_policies = {"rust-update": ["main"]}
             code, out, err = _run(
                 fake,
                 ["--force", "--no-rules", "--credential", f"RUST_UPDATE_APP_PRIVATE_KEY={path}", REPO],

@@ -785,6 +785,229 @@ def _plan_credentials(repo, specs, rotate=False):
         if step.writes or step.deletes:
             plan.moves.append(step)
 
+    def settle_environment(
+        label, listed, moves_before, lines_before, still_holds, usable, credential, merge_ref=()
+    ):
+        """Restricts the environment a credential was just planned into to the
+        default branch, as part of the moves queued since `moves_before`: the
+        writes and deletes run only once the environment is known to admit no
+        other branch. `still_holds` re-reads the workflows for a restriction
+        that is the only action; `merge_ref` names the callers a restricted
+        environment would refuse. Answers False when the policy could not be
+        read, which fails the plan."""
+
+        def hold_moves(why):
+            """Drops the moves queued for this credential and the plan lines
+            that offered them, returning the copies that consequently stay. A
+            run that cannot put the environment's door in a state it vouches
+            for must not write the credential into it or delete the copies
+            keeping the workflows going (Codex, mikelward/repo#36)."""
+            held = plan.moves[moves_before:]
+            stays = [name for step in held for name, _scope in step.deletes]
+            if held:
+                del plan.moves[moves_before:]
+                del plan.lines[lines_before:]
+            for name in [write[0] for step in held for write in step.writes]:
+                # Said whatever the verbosity, like every other supplied value
+                # this run declined to use: a --credential that silently did
+                # nothing is the one a reader assumes landed.
+                line = f"{label}: {name} not set -- {why}"
+                plan.lines.append(line)
+                plan.always_report.append(line)
+            return stays
+
+        written_here = any(m.writes for m in plan.moves[moves_before:])
+        if listed is None and not written_here:
+            # No environment, and this run creates none: the missing
+            # credential is already reported above, and there is nothing to
+            # restrict yet.
+            return True
+        if listed is None:
+            policy = "open"  # an environment this run creates admits every branch
+            env = label
+        else:
+            env = listed
+            try:
+                policy = credentials.environment_branch_policy(repo, listed)
+            except credentials.ReadError as e:
+                # A door this run cannot read is one it cannot vouch for, and
+                # `plan.failed` is only reported at the END of the apply -- the
+                # moves run first, so a forced run wrote the pair into an
+                # environment nobody had established was shut and deleted the
+                # repository copies behind it (Codex, mikelward/repo#36).
+                stays = hold_moves(
+                    f"the '{env}' environment's branch policy could not be read, so this run cannot "
+                    f"tell which branches reach it"
+                )
+                plan.failed = True
+                plan.lines.append(e.message)
+                plan.lines += [f"  {line}" for line in (e.detail or "").splitlines()]
+                if stays:
+                    plan.lines.append(
+                        f"{label}: {', '.join(stays)} stays a repository secret until the policy can be read"
+                    )
+                return False
+        wrong = credentials.branch_policy_verdict(policy, default)
+
+        def still_trusted(recheck):
+            """`recheck`, and then the environment's branch policy again. The
+            policy is the one input a run whose policy was already right never
+            reads twice: a restriction carries its own apply-time re-read, and
+            `move`'s destination read asks what the environment holds, not who
+            may enter it. So an administrator opening the environment while
+            the prompt sat let the apply write the pair in and delete the
+            repository copies, exiting 0 with the credential reachable from an
+            untrusted branch (Codex, mikelward/repo#36). Composed onto the
+            move's own recheck rather than folded into `still_holds`, which
+            answers for the workflows and is asked on paths that touch no
+            environment; `recheck` runs first, so the default branch this
+            compares against is one it has already confirmed."""
+
+            def run():
+                reason = recheck()
+                if reason is not None:
+                    return reason
+                wrong_now = credentials.branch_policy_verdict(
+                    credentials.environment_branch_policy(repo, env), default
+                )
+                return None if wrong_now is None else f"environment '{env}' now {wrong_now}"
+
+            return guarded(run)
+
+        def still_open(recheck):
+            """`recheck`, and then that the environment still admits every
+            branch: a merge-ref caller's credential moves only into one that
+            does, and is stranded if someone restricts it meanwhile."""
+
+            def run():
+                reason = recheck()
+                if reason is not None:
+                    return reason
+                if listed is None:
+                    return None
+                if credentials.environment_branch_policy(repo, env) != "open":
+                    return f"environment '{env}' changed its branch policy since the plan was built"
+                return None
+
+            return guarded(run)
+
+        if merge_ref:
+            # A caller that runs on a pull request's merge ref is refused by an
+            # environment that admits only the default branch, its job failing
+            # before a step runs -- so the restriction waits until the caller
+            # moves off that event, and the credential is not taken away from
+            # it meanwhile.
+            ran = (
+                f"{credentials.workflow_labels(merge_ref)} runs on {credentials.MERGE_REF_RUNS}, which an "
+                f"environment restricted to '{default}' refuses"
+            )
+            if policy == "open":
+                for step in plan.moves[moves_before:]:
+                    step.recheck = still_open(step.recheck)
+                plan.unfixed.append(
+                    f"{label}: environment '{env}' not restricted to '{default}' -- {ran}; run it on "
+                    f"another event first"
+                )
+                return True
+            if wrong is not None and policy != []:
+                # Whether the caller's ref is among the ones someone let in
+                # is not told apart here, so nothing moves behind it.
+                stays = hold_moves(f"the '{env}' environment's policy may not admit the workflow that reads it")
+                plan.unfixed.append(
+                    f"{label}: environment '{env}' {wrong}, and {ran} -- run it on another event, then "
+                    f"restrict the environment to '{default}' in its settings; a policy someone set is "
+                    f"not rewritten" + (f"; {', '.join(stays)} stays as is until then" if stays else "")
+                )
+                return True
+            stays = hold_moves(f"{ran}, so it would never read the credential there")
+            plan.unfixed.append(
+                f"{label}: {ran}, so a credential in '{env}' never reaches it -- run it on another event first"
+                + (f"; {', '.join(stays)} stays as is" if stays else "")
+            )
+            return True
+
+        if wrong is None:
+            plan.lines.append(f"{label}: environment '{env}' admits only the trusted base branch")
+            for step in plan.moves[moves_before:]:
+                step.recheck = still_trusted(step.recheck)
+                step.shut = (env, default)
+        elif credentials.restrictable(policy):
+            plan.lines.append(
+                f"{label}: restrict environment '{env}' to branch '{default}' -- it {wrong}, so a "
+                f"same-repo pull request's push-triggered workflow reads {credential} too"
+            )
+            # Re-validated like a delete: when the environment already holds
+            # the pair, this is the only apply-time action, and a workflow that
+            # stopped publishing while the prompt sat would leave it restricting
+            # an environment nothing justifies any more (Codex, mikelward/repo#36).
+            #
+            # Carried by THIS run's own move where it made one, rather than
+            # appended beside it. The apply loop runs moves in order and
+            # restricts before a move's writes and deletes, so two moves cannot
+            # express "shut the environment first": the writes move would run
+            # first, and a restriction that then failed would leave the pair in
+            # an environment any branch can enter -- the exposure this
+            # placement exists to close, created by the run closing it (Codex,
+            # mikelward/repo#36).
+            mine = plan.moves[moves_before:]
+            for step in mine:
+                step.shut = (env, default)
+            if mine:
+                mine[-1].restrict = (env, default)
+            else:
+
+                def still_holds_the_pair():
+                    # The standalone move writes and deletes nothing, so
+                    # `move`'s own destination re-read never runs for it -- and
+                    # a recheck that asks only what the workflows say would
+                    # restrict an environment an administrator emptied while
+                    # the prompt sat, then exit 0 while a fresh plan and audit
+                    # both report no usable credential (Codex,
+                    # mikelward/repo#36). The restriction itself is harmless;
+                    # reporting the repository as in shape is not.
+                    reason = still_holds()
+                    if reason is not None:
+                        return reason
+                    _listed, env_now = credentials.environment_secrets(
+                        repo, credentials.environments(repo), env
+                    )
+                    if not usable(set(env_now)):
+                        return f"the '{env}' environment no longer holds the credential"
+                    return None
+
+                plan.moves.append(
+                    CredentialMove(
+                        label=label,
+                        writes=[],
+                        deletes=[],
+                        recheck=guarded(still_holds_the_pair),
+                        restrict=(env, default),
+                        shut=(env, default),
+                    )
+                )
+        else:
+            # The environment is shut before the credential goes into it, and
+            # this one cannot be shut at all: the policy is somebody's choice
+            # and is not rewritten, so it keeps admitting a branch this cannot
+            # trust. So the move this run queued is dropped rather than applied
+            # beside the finding -- writing the pair here would put the whole
+            # App credential where such a branch reads it, which is the
+            # exposure the placement exists to close, and the deletes would
+            # then leave it only there. The same hold as a restriction that
+            # fails; the difference is only that this one is known at plan
+            # time, so the plan never offers the writes at all (Codex,
+            # mikelward/repo#36).
+            stays = hold_moves(
+                f"the '{env}' environment admits a branch this cannot trust, and the credential is "
+                f"not placed where such a branch reads it"
+            )
+            plan.unfixed.append(
+                f"{label}: environment '{env}' {wrong} -- restrict it to '{default}' in the "
+                f"environment's settings; a policy someone set is not rewritten"
+                + (f"; {', '.join(stays)} stays a repository secret until then" if stays else "")
+            )
+        return True
+
     def settle(label, names, prefix, listed, env_secrets, env, usable, suggest, superseded=lambda held: ()):
         """Plans one reusable workflow's credentials from every workflow that
         calls it from a job, whatever the file is named -- the fleet names a
@@ -804,8 +1027,11 @@ def _plan_credentials(repo, specs, rotate=False):
             )
             return
 
+        merge_ref = credentials.merge_ref_callers(texts, prefix)
+
         def now():
-            """(reason, callers) as the workflows read now, for a recheck."""
+            """(reason, callers, merge-ref callers) as the workflows read now,
+            for a recheck."""
             texts_now = reread()
             # reread reads the default branch only, so a repoint since the plan
             # would leave this recheck reading the FORMER default and missing a
@@ -814,16 +1040,21 @@ def _plan_credentials(repo, specs, rotate=False):
             # (Codex, mikelward/repo#55).
             default_now = credentials.default_branch(repo)
             if default_now != default:
-                return f"the default branch is now '{default_now}', not '{default}'", {}
+                return f"the default branch is now '{default_now}', not '{default}'", {}, []
             callers_now = credentials.callers(texts_now, prefix)
+            merge_ref_now = credentials.merge_ref_callers(texts_now, prefix)
             if credentials.unread_mentions(texts_now, prefix):
-                return f"a workflow now mentions {prefix} in a shape this cannot read as a caller", callers_now
-            return None, callers_now
+                return (
+                    f"a workflow now mentions {prefix} in a shape this cannot read as a caller",
+                    callers_now,
+                    merge_ref_now,
+                )
+            return None, callers_now, merge_ref_now
 
         if not found:
 
             def still_unused():
-                reason, callers_now = now()
+                reason, callers_now, _merge_ref_now = now()
                 if reason is None and callers_now:
                     reason = (
                         f"{credentials.workflow_labels(sorted(callers_now))} "
@@ -842,7 +1073,7 @@ def _plan_credentials(repo, specs, rotate=False):
             return
 
         def still_inherits():
-            reason, callers_now = now()
+            reason, callers_now, merge_ref_now = now()
             if reason is not None:
                 return reason
             if set(callers_now) != set(found):
@@ -856,9 +1087,15 @@ def _plan_credentials(repo, specs, rotate=False):
                     f"{credentials.workflow_labels(naming)} no longer passes "
                     "`secrets: inherit`"
                 )
+            if merge_ref_now != merge_ref:
+                return (
+                    f"the callers running on {credentials.MERGE_REF_RUNS} changed since the plan was built "
+                    f"({credentials.workflow_labels(merge_ref_now) or 'none'} now)"
+                )
             return None
 
         failing = sorted(name for name, inherits in found.items() if not inherits)
+        moves_before, unfixed_before, lines_before = len(plan.moves), len(plan.unfixed), len(plan.lines)
         move(
             label,
             names,
@@ -871,6 +1108,13 @@ def _plan_credentials(repo, specs, rotate=False):
             suggest,
             still_inherits,
             superseded=superseded,
+        )
+        if len(plan.unfixed) > unfixed_before:
+            # Nothing usable is in the environment after this run, or no
+            # caller could read it there: settled with the credential.
+            return
+        settle_environment(
+            label, listed, moves_before, lines_before, still_inherits, usable, "the credential", merge_ref
         )
 
     for hub in credentials.BATCH_HUBS:
@@ -1191,28 +1435,6 @@ def _plan_credentials(repo, specs, rotate=False):
     moves_before = len(plan.moves)
     unfixed_before = len(plan.unfixed)
     lines_before = len(plan.lines)
-
-    def hold_this_runs_moves(why):
-        """Drops the moves this step queued and the plan lines that offered
-        them, returning the repository copies that consequently stay. A run
-        that cannot put the environment's door in a state it vouches for
-        must not write the pair into it or delete the copies keeping the
-        workflows going -- and there are two ways to reach that, a policy
-        this run may not rewrite and a policy read that failed, so it is
-        one function rather than two copies (Codex, mikelward/repo#36)."""
-        held = plan.moves[moves_before:]
-        stays = [name for step in held for name, _scope in step.deletes]
-        if held:
-            del plan.moves[moves_before:]
-            del plan.lines[lines_before:]
-        for name in [write[0] for step in held for write in step.writes]:
-            # Said whatever the verbosity, like every other supplied value
-            # this run declined to use: a --credential that silently did
-            # nothing is the one a reader assumes landed.
-            line = f"{label}: {name} not set -- {why}"
-            plan.lines.append(line)
-            plan.always_report.append(line)
-        return stays
     move(
         label,
         (app_id, app_key),
@@ -1250,144 +1472,16 @@ def _plan_credentials(repo, specs, rotate=False):
         # value to set: the credential is stranded or missing, and the
         # environment's policy is settled with it, not around it.
         return plan
-    written_here = any(m.writes for m in plan.moves[moves_before:])
-    if listed is None and not written_here:
-        # No environment, and this run creates none: the missing
-        # credential is already reported above, and there is nothing to
-        # restrict yet.
+    if not settle_environment(
+        label,
+        listed,
+        moves_before,
+        lines_before,
+        still_declares,
+        credentials.lanes_usable,
+        "the App credential",
+    ):
         return plan
-    if listed is None:
-        policy = "open"  # an environment this run creates admits every branch
-        env = label
-    else:
-        env = listed
-        try:
-            policy = credentials.environment_branch_policy(repo, listed)
-        except credentials.ReadError as e:
-            # A door this run cannot read is one it cannot vouch for, and
-            # `plan.failed` is only reported at the END of the apply -- the
-            # moves run first, so a forced run wrote the pair into an
-            # environment nobody had established was shut and deleted the
-            # repository copies behind it (Codex, mikelward/repo#36).
-            stays = hold_this_runs_moves(
-                f"the '{env}' environment's branch policy could not be read, so this run cannot "
-                f"tell which branches reach it"
-            )
-            plan.failed = True
-            plan.lines.append(e.message)
-            plan.lines += [f"  {line}" for line in (e.detail or "").splitlines()]
-            if stays:
-                plan.lines.append(
-                    f"{label}: {', '.join(stays)} stays a repository secret until the policy can be read"
-                )
-            return plan
-    wrong = credentials.branch_policy_verdict(policy, default)
-
-    def still_trusted(recheck):
-        """`recheck`, and then the environment's branch policy again. The
-        policy is the one input a run whose policy was already right never
-        reads twice: a restriction carries its own apply-time re-read, and
-        `move`'s destination read asks what the environment holds, not who
-        may enter it. So an administrator opening the environment while
-        the prompt sat let the apply write the pair in and delete the
-        repository copies, exiting 0 with the credential reachable from an
-        untrusted branch (Codex, mikelward/repo#36). Composed onto the
-        move's own recheck rather than folded into `lanes_changed`, which
-        answers for the workflows and is asked on paths that touch no
-        environment; `recheck` runs first, so the default branch this
-        compares against is one it has already confirmed."""
-
-        def run():
-            reason = recheck()
-            if reason is not None:
-                return reason
-            wrong_now = credentials.branch_policy_verdict(
-                credentials.environment_branch_policy(repo, env), default
-            )
-            return None if wrong_now is None else f"environment '{env}' now {wrong_now}"
-
-        return guarded(run)
-
-    if wrong is None:
-        plan.lines.append(f"{label}: environment '{env}' admits only the trusted base branch")
-        for step in plan.moves[moves_before:]:
-            step.recheck = still_trusted(step.recheck)
-            step.shut = (env, default)
-    elif credentials.restrictable(policy):
-        plan.lines.append(
-            f"{label}: restrict environment '{env}' to branch '{default}' -- it {wrong}, so a "
-            f"same-repo pull request's push-triggered workflow reads the App credential too"
-        )
-        # Re-validated like a delete: when the environment already holds
-        # the pair, this is the only apply-time action, and a workflow that
-        # stopped publishing while the prompt sat would leave it restricting
-        # an environment nothing justifies any more (Codex, mikelward/repo#36).
-        #
-        # Carried by THIS run's own move where it made one, rather than
-        # appended beside it. The apply loop runs moves in order and
-        # restricts before a move's writes and deletes, so two moves cannot
-        # express "shut the environment first": the writes move would run
-        # first, and a restriction that then failed would leave the pair in
-        # an environment any branch can enter -- the exposure this
-        # placement exists to close, created by the run closing it (Codex,
-        # mikelward/repo#36).
-        mine = plan.moves[moves_before:]
-        for step in mine:
-            step.shut = (env, default)
-        if mine:
-            mine[-1].restrict = (env, default)
-        else:
-
-            def still_holds_the_pair():
-                # The standalone move writes and deletes nothing, so
-                # `move`'s own destination re-read never runs for it -- and
-                # a recheck that asks only what the workflows say would
-                # restrict an environment an administrator emptied while
-                # the prompt sat, then exit 0 while a fresh plan and audit
-                # both report no usable credential (Codex,
-                # mikelward/repo#36). The restriction itself is harmless;
-                # reporting the repository as in shape is not.
-                reason = still_declares()
-                if reason is not None:
-                    return reason
-                _listed, env_now = credentials.environment_secrets(
-                    repo, credentials.environments(repo), env
-                )
-                if not credentials.lanes_usable(set(env_now)):
-                    return f"the '{env}' environment no longer holds the credential"
-                return None
-
-            plan.moves.append(
-                CredentialMove(
-                    label=label,
-                    writes=[],
-                    deletes=[],
-                    recheck=guarded(still_holds_the_pair),
-                    restrict=(env, default),
-                    shut=(env, default),
-                )
-            )
-    else:
-        # The environment is shut before the credential goes into it, and
-        # this one cannot be shut at all: the policy is somebody's choice
-        # and is not rewritten, so it keeps admitting a branch this cannot
-        # trust. So the move this run queued is dropped rather than applied
-        # beside the finding -- writing the pair here would put the whole
-        # App credential where such a branch reads it, which is the
-        # exposure the placement exists to close, and the deletes would
-        # then leave it only there. The same hold as a restriction that
-        # fails; the difference is only that this one is known at plan
-        # time, so the plan never offers the writes at all (Codex,
-        # mikelward/repo#36).
-        stays = hold_this_runs_moves(
-            f"the '{env}' environment admits a branch this cannot trust, and the credential is "
-            f"not placed where such a branch reads it"
-        )
-        plan.unfixed.append(
-            f"{label}: environment '{env}' {wrong} -- restrict it to '{default}' in the "
-            f"environment's settings; a policy someone set is not rewritten"
-            + (f"; {', '.join(stays)} stays a repository secret until then" if stays else "")
-        )
     if on_default(publishers) and rested_state["ambient gate"]:
         ambient = (
             f"{label}: {credentials.workflow_labels(list(rested_state['ambient gate']))} runs "

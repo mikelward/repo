@@ -279,7 +279,10 @@ setup`, always on unless a flag opts the repository out:
   excluding one of the three files, is a person's decision, held and
   reported. Always on: it gates nothing and lands on the first run.
 - **Fleet credentials in their environments**, each restricted to the
-  default branch, with no repository-level copy left behind. A repository
+  default branch, with no repository-level copy left behind. An environment
+  whose caller runs on a pull request, a merge queue or another workflow's
+  call stays open, since the restriction would refuse that run, and is
+  reported as not fixed. A repository
   whose workflows call mikelward/ci-screenshots needs three: the Cloudflare
   R2 upload token, account ID and public URL. The workflow reads all three
   or shows no images, so they are placed together or not at all, and a
