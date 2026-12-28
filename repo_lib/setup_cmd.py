@@ -1798,7 +1798,7 @@ def _plan_watch_subscription(repo):
 def _plan_dependabot(repo):
     """Whether Dependabot opens its own security update pull requests:
     ("off" | "turn off" | "error", the plan lines). The weekly batches
-    (gradle-update, npm-update, rust-update) are the fleet's one source of
+    (gradle-update, npm-update, rust-update, go-update) are the fleet's one source of
     dependency pull requests. Vulnerability alerts are a separate setting
     and stay as they are. A 404 is GitHub's answer where Dependabot is not
     enabled at all, so it is the converged state too."""

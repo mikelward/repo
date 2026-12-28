@@ -311,7 +311,7 @@ setup`, always on unless a flag opts the repository out:
   other read failure (such as a token lacking the `notifications` scope)
   fails this step alone.
 - **Dependabot security updates off.** The weekly batches (gradle-update,
-  npm-update, rust-update) are the one source of dependency pull requests
+  npm-update, rust-update, go-update) are the one source of dependency pull requests
   (maintainer, 2026-12-28), so Dependabot opens none of its own
   (`DELETE /repos/{owner}/{repo}/automated-security-fixes`). Its
   vulnerability alerts are a separate setting this tool leaves alone. A
