@@ -6306,6 +6306,60 @@ class LanesCredentialStepTest(unittest.TestCase):
         )
         self.assertEqual(fake.restricted, [("lanes", "main")])
 
+    def _scaffold_an_empty_repository(self, fake, *args):
+        """A run on an empty repository whose bootstrap push adds the
+        scaffold's own ci.yml, handed the App pair and `args`."""
+        fake.bootstrap_ref_missing = True
+        fake.workflow_files = []
+        fake.workflows_after_bootstrap = {
+            "ci.yml": scaffold._CI_YML.format(default_branch='"main"', default_branch_name="main"),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            app_id = _secret_file(tmp, "id.txt", b"12345")
+            key = _secret_file(tmp, "key.pem", b"-----BEGIN RSA PRIVATE KEY-----")
+            return _run(
+                fake,
+                [
+                    "--force", *args,
+                    "--credential", f"LANES_APP_ID={app_id}",
+                    "--credential", f"LANES_APP_PRIVATE_KEY={key}",
+                    REPO,
+                ],
+            )
+
+    def test_the_real_scaffold_gets_its_pair_in_the_run_that_pushes_it(self):
+        # The scaffold's own ci.yml publishes as the App, so the replan
+        # finds a `lanes` binding the confirmed plan did not have. That is
+        # a later run's step, not a reason to hold the pair the operator
+        # agreed to place.
+        fake = FakeGh()
+        code, out, err = self._scaffold_an_empty_repository(fake, "--no-rules")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("changed since the plan was built", err)
+        self.assertEqual(
+            [w[:3] for w in fake.written_secrets],
+            [("LANES_APP_ID", REPO, "lanes"), ("LANES_APP_PRIVATE_KEY", REPO, "lanes")],
+        )
+        self.assertEqual(fake.restricted, [("lanes", "main")])
+
+    def test_the_pair_is_held_where_lanes_is_required_from_another_app(self):
+        # The pushed workflow now publishes with the pair, so placing it
+        # would leave `lanes` required from an App nothing publishes as.
+        fake = FakeGh()
+        fake.effective_rules = [
+            {
+                "type": "required_status_checks",
+                "ruleset_id": 77,
+                "parameters": {
+                    "required_status_checks": [{"context": "lanes", "integration_id": 999}]
+                },
+            }
+        ]
+        code, out, err = self._scaffold_an_empty_repository(fake, "--no-rules")
+        self.assertEqual(code, 1)
+        self.assertIn("LANES_APP_ID not set:", err)
+        self.assertEqual(fake.written_secrets, [])
+
     def test_a_move_the_replan_after_the_bootstrap_push_would_change_is_held(self):
         # The replan only re-anchors a move it would make identically. Here
         # the pushed workflow publishes as another App, so the fresh plan

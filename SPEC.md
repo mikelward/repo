@@ -342,7 +342,10 @@ one run each, and every rung is a state the repository can sit in safely:
    nothing can push to is the one wedge no rerun undoes. The fleet
    credentials are then read again, so they are placed against the
    workflows that push added rather than held as changed since the plan;
-   a move the fresh read would make differently is still held.
+   a move the fresh read would make differently is still held. The
+   scaffold's own `ci.yml` publishes as the lanes App, so the App's pair
+   goes in on this run and `lanes` is bound to the App on a later one.
+   The pair is held if `lanes` is already required from another App.
 1. The scaffold's missing (or outdated) files go in as a pull request.
    The ruleset is written in the same run with everything that is safe
    now: pull-request protection, linear history, force-push protection,
