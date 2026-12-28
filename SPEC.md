@@ -310,6 +310,14 @@ setup`, always on unless a flag opts the repository out:
   A `404` on `GET /repos/{owner}/{repo}/subscription` is the end state; any
   other read failure (such as a token lacking the `notifications` scope)
   fails this step alone.
+- **Dependabot security updates off.** The weekly batches (gradle-update,
+  npm-update, rust-update) are the one source of dependency pull requests
+  (maintainer, 2026-12-28), so Dependabot opens none of its own
+  (`DELETE /repos/{owner}/{repo}/automated-security-fixes`). Its
+  vulnerability alerts are a separate setting this tool leaves alone. A
+  `404` on the matching `GET` means Dependabot isn't enabled, which is the
+  end state too; any other read failure fails this step alone. Pull
+  requests Dependabot already opened stay open for a person to close.
 - **Actions artifact and log retention set to 2 days.**
   (`GET`/`PUT /repos/{owner}/{repo}/actions/permissions/artifact-and-log-retention`
   with `{"days": 2}`). GitHub's 90-day default quietly accumulates billed

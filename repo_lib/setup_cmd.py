@@ -1795,6 +1795,31 @@ def _plan_watch_subscription(repo):
     return "unsubscribed", ["already participating and @mentions only"]
 
 
+def _plan_dependabot(repo):
+    """Whether Dependabot opens its own security update pull requests:
+    ("off" | "turn off" | "error", the plan lines). The weekly batches
+    (gradle-update, npm-update, rust-update) are the fleet's one source of
+    dependency pull requests. Vulnerability alerts are a separate setting
+    and stay as they are. A 404 is GitHub's answer where Dependabot is not
+    enabled at all, so it is the converged state too."""
+    ok, output = gh.try_run(["api", f"repos/{repo}/automated-security-fixes"])
+    if not ok:
+        if "404" in output or "Not Found" in output:
+            return "off", ["already off"]
+        lines = [f"could not read Dependabot security updates on {repo}:"]
+        lines += [f"  {line}" for line in output.splitlines()]
+        return "error", lines
+    try:
+        enabled = json.loads(output)["enabled"]
+    except (ValueError, KeyError, TypeError):
+        enabled = None
+    if enabled is False:
+        return "off", ["already off"]
+    if enabled is True:
+        return "turn off", ["turn off Dependabot's pull requests (the weekly batches update dependencies)"]
+    return "error", [f"could not parse Dependabot security updates on {repo}: unexpected response"]
+
+
 ACTIONS_ARTIFACT_RETENTION_DAYS = 2
 
 
@@ -2280,6 +2305,8 @@ def _run(args, log=None):
     pr_policy_state, pr_policy_lines = _plan_pull_request_creation_policy(repo)
     _progress(args, f"{repo}: checking watch subscription")
     watch_state, watch_lines = _plan_watch_subscription(repo)
+    _progress(args, f"{repo}: checking Dependabot security updates")
+    dependabot_state, dependabot_lines = _plan_dependabot(repo)
     _progress(args, f"{repo}: checking Actions artifact and log retention")
     retention_state, retention_lines = _plan_artifact_retention(repo)
     # Like the three settings above, nothing waits on it and it gates
@@ -2422,6 +2449,7 @@ def _run(args, log=None):
         and delete_branch_state == "allowed"
         and pr_policy_state == "restricted"
         and watch_state == "unsubscribed"
+        and dependabot_state == "off"
         and retention_state == "set"
         and event_plan.state in ("allowed", "private")
         and bootstrap_idle
@@ -2997,6 +3025,9 @@ def _run(args, log=None):
         if full or watch_state != "unsubscribed":
             lines.append("  watch subscription:")
             lines += [f"    {line}" for line in watch_lines]
+        if full or dependabot_state != "off":
+            lines.append("  Dependabot security updates:")
+            lines += [f"    {line}" for line in dependabot_lines]
         if full or retention_state != "set":
             lines.append("  Actions artifact and log retention:")
             lines += [f"    {line}" for line in retention_lines]
@@ -3034,6 +3065,7 @@ def _run(args, log=None):
             or delete_branch_state == "error"
             or pr_policy_state == "error"
             or watch_state == "error"
+            or dependabot_state == "error"
             or retention_state == "error"
             or (tag_plan is not None and tag_plan.state == "error")
             or event_plan.state == "error"
@@ -3123,6 +3155,7 @@ def _run(args, log=None):
         or delete_branch_state == "enable"
         or pr_policy_state == "restrict"
         or watch_state == "unsubscribe"
+        or dependabot_state == "turn off"
         or retention_state == "update"
         or (tag_plan is not None and tag_plan.state in ("create", "update"))
         or event_plan.state in ("create", "update")
@@ -4152,6 +4185,20 @@ def _run(args, log=None):
             for line in watch_lines:
                 error(line)
         failed.append("watch-subscription")
+
+    if dependabot_state == "turn off":
+        try:
+            gh.run(["api", "--method", "DELETE", f"repos/{repo}/automated-security-fixes"])
+        except gh.GhError as e:
+            error_lines(f"could not turn off Dependabot security updates on {repo}:", e.stderr)
+            failed.append("dependabot")
+        else:
+            print(f"{repo}: turned off Dependabot security updates")
+    elif dependabot_state == "error":
+        if not show_plan:
+            for line in dependabot_lines:
+                error(line)
+        failed.append("dependabot")
 
     if retention_state == "update":
         try:
