@@ -1354,6 +1354,28 @@ class BranchPolicyTest(unittest.TestCase):
     credential. Only the trusted base branch may -- protected branches,
     or a custom policy naming exactly it."""
 
+    def test_the_callers_a_restricted_environment_refuses(self):
+        job = "\njobs:\n  a:\n    uses: mikelward/ci-screenshots/.github/workflows/x.yml@main\n"
+        for on, refused in (
+            ("on: pull_request_target", False),
+            ("on: [push, schedule]", False),
+            ("on:\n  workflow_dispatch:", False),
+            ("'on': pull_request", True),
+            ("on: [push, pull_request]", True),
+            ("on:\n  pull_request_review_comment:", True),
+            ("on:\n  merge_group:", True),
+            ("on:\n  workflow_call:", True),
+            ("on: 3", True),
+            ("name: no events", True),
+        ):
+            with self.subTest(on):
+                found = credentials.merge_ref_callers({"ci": on + job}, credentials.SCREENSHOTS_WORKFLOW)
+                self.assertEqual(found, ["ci"] if refused else [])
+        self.assertEqual(
+            credentials.merge_ref_callers({"ci": "on: pull_request\njobs: {}\n"}, credentials.SCREENSHOTS_WORKFLOW),
+            [],
+        )
+
     def test_what_setup_may_restrict(self):
         self.assertTrue(credentials.restrictable("open"))
         self.assertTrue(credentials.restrictable([]))

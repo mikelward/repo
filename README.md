@@ -452,10 +452,12 @@ places the pair even when no workflow publishes as the App yet -- provisioning
 ahead of the workflow migration. (A lanes pair present but *not* supplied on
 this run, with no publisher, is still deleted as unused, like any other
 credential nothing uses.) A publishing job that does not declare the
-environment holds the move back; once the pair is settled, an open `lanes`
-environment is restricted to the default branch (re-sending its wait timer and
-reviewers, which the API would otherwise reset), and a policy someone set to
-anything else is reported, never rewritten.
+environment holds the move back. Every fleet credential's environment, if open,
+is restricted to the default branch before the credential goes in (re-sending
+its wait timer and reviewers, which the API would otherwise reset), and a policy
+someone set to anything else is reported, never rewritten. The exception is a
+caller that runs on `pull_request`, a merge queue or `workflow_call`: a restricted
+environment would refuse it, so the environment stays as it is and the run says so.
 
 Once the default branch actually publishes the `lanes` status as the App --
 an `init`/`gate`/`attest` step holding the pair -- and the run is handed

@@ -472,6 +472,7 @@ class FakeGh:
             return self.workflow_texts[name]
         hub = name.rsplit(".", 1)[0]
         return (
+            "on: [push, workflow_dispatch]\n"
             f"jobs:\n  update:\n    uses: mikelward/{hub}/.github/workflows/{hub}.yml@main\n"
             "    secrets: inherit\n"
         )
@@ -3133,7 +3134,7 @@ class SecretsAuditTest(unittest.TestCase):
         self.assertNotIn("does not run", out)
 
     SYNC = (
-        "jobs:\n  sync:\n"
+        "on: [push, pull_request_target]\njobs:\n  sync:\n"
         "    uses: mikelward/ci-commit-artifact/.github/workflows/commit-artifact.yml@main\n"
         "    secrets: inherit\n"
     )
@@ -3195,7 +3196,7 @@ class SecretsAuditTest(unittest.TestCase):
         self.assertNotIn("moves it into", out)
 
     SHOTS = (
-        "jobs:\n  shots:\n"
+        "on: [push, pull_request_target]\njobs:\n  shots:\n"
         "    uses: mikelward/ci-screenshots/.github/workflows/post-screenshot-diff.yml@main\n"
         "    secrets: inherit\n"
     )
@@ -3212,11 +3213,48 @@ class SecretsAuditTest(unittest.TestCase):
         return out
 
     def test_the_screenshot_settings_in_their_environment_are_ok(self):
-        out = self._shots(environments={"ci-screenshots": self.R2})
+        out = self._shots(
+            environments={"ci-screenshots": self.R2}, env_policies={"ci-screenshots": ["main"]}
+        )
         self.assertIn(
             "[ok] ci-screenshots: the R2 credential lives in the 'ci-screenshots' environment", out
         )
         self.assertNotIn("[FIX] ci-screenshots", out)
+
+    def test_a_called_workflows_open_environment_is_a_fix_naming_setup(self):
+        out = self._shots(environments={"ci-screenshots": self.R2})
+        self.assertIn(
+            f"[FIX] ci-screenshots: environment 'ci-screenshots' can be reached from any branch -- "
+            f"`repo setup {REPO}` restricts it to 'main'\n",
+            out,
+        )
+        out = self._shots(environments={"ci-screenshots": self.R2}, env_policies={"ci-screenshots": ["main"]})
+        self.assertIn("[ok] ci-screenshots: environment 'ci-screenshots' admits only the trusted base branch", out)
+
+    def test_a_batchs_open_environment_is_a_fix_naming_setup(self):
+        fake = self._hub_repo()
+        fake.environments = {"gradle-update": ["GRADLE_UPDATE_PAT"]}
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn("[FIX] gradle-update: environment 'gradle-update' can be reached from any branch", out)
+
+    def test_a_policy_someone_set_on_a_called_workflows_environment_is_fixed_by_hand(self):
+        out = self._shots(
+            environments={"ci-screenshots": self.R2}, env_policies={"ci-screenshots": ["release/*"]}
+        )
+        self.assertIn("in the environment's settings (`repo setup` rewrites no policy someone set)", out)
+
+    def test_a_caller_a_restricted_environment_refuses_is_named(self):
+        texts = {"ci.yml": self.SHOTS.replace("pull_request_target", "pull_request")}
+        out = self._shots(environments={"ci-screenshots": self.R2}, workflow_texts=texts)
+        self.assertIn("and ci runs on a pull request", out)
+        self.assertIn("run it on another event, then `repo setup", out)
+        out = self._shots(
+            environments={"ci-screenshots": self.R2},
+            workflow_texts=texts,
+            env_policies={"ci-screenshots": ["main"]},
+        )
+        self.assertIn("which environment 'ci-screenshots' refuses", out)
 
     def test_missing_screenshot_settings_are_named_with_the_command_that_sets_them(self):
         out = self._shots(environments={"ci-screenshots": self.R2[:1]})
@@ -3288,6 +3326,7 @@ class SecretsAuditTest(unittest.TestCase):
     def test_a_credential_in_the_environment_alone_is_ok(self):
         fake = self._hub_repo()
         fake.environments = {"gradle-update": ["GRADLE_UPDATE_PAT"]}
+        fake.env_policies = {"gradle-update": ["main"]}
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)
         self.assertIn("[ok] gradle-update: the batch credential lives in the 'gradle-update' environment", out)
@@ -3296,6 +3335,7 @@ class SecretsAuditTest(unittest.TestCase):
     def test_the_app_pair_in_the_environment_counts_as_the_credential(self):
         fake = self._hub_repo("rust-update")
         fake.environments = {"rust-update": ["RUST_UPDATE_APP_ID", "RUST_UPDATE_APP_PRIVATE_KEY"]}
+        fake.env_policies = {"rust-update": ["main"]}
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)
         self.assertIn("[ok] rust-update: the batch credential lives in the 'rust-update' environment", out)
@@ -3449,6 +3489,7 @@ class SecretsAuditTest(unittest.TestCase):
     def test_other_repository_secrets_are_listed_for_review_not_flagged(self):
         fake = self._hub_repo()
         fake.environments = {"gradle-update": ["GRADLE_UPDATE_PAT"]}
+        fake.env_policies = {"gradle-update": ["main"]}
         fake.repo_secrets = ["RELEASE_KEYSTORE_BASE64", "VERCEL_TOKEN"]
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)

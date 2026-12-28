@@ -170,6 +170,44 @@ def callers(texts, workflow_prefix):
     return found
 
 
+# The events whose run is not on the default branch whatever the workflow
+# does: the three pull-request ones report the pull request's merge ref and
+# a merge queue its own branch, so an environment restricted to the default
+# branch refuses them outright ("Branch refs/pull/61/merge is not allowed to
+# deploy"). `pull_request_target` runs on the default branch. A called
+# workflow runs on its caller's event, which its own file doesn't say.
+MERGE_REF_EVENTS = frozenset(
+    {"pull_request", "pull_request_review", "pull_request_review_comment", "merge_group", "workflow_call"}
+)
+# How a finding says that.
+MERGE_REF_RUNS = "a pull request, a merge queue or another workflow's call"
+
+
+def _events(doc):
+    """The events a parsed workflow runs on, or None when its `on:` is not a
+    shape GitHub accepts. PyYAML reads a bare `on` key as True."""
+    if not isinstance(doc, dict):
+        return None
+    on = doc.get("on", doc.get(True))
+    if isinstance(on, str):
+        return {on}
+    if isinstance(on, (list, dict)) and all(isinstance(event, str) for event in on):
+        return set(on)
+    return None
+
+
+def merge_ref_callers(texts, workflow_prefix):
+    """The callers of `workflow_prefix` that an environment restricted to
+    the default branch would refuse: those running on any of
+    `MERGE_REF_EVENTS`, and those whose events cannot be read."""
+    held = []
+    for name in callers(texts, workflow_prefix):
+        events = _events(_document(texts[name]))
+        if events is None or events & MERGE_REF_EVENTS:
+            held.append(name)
+    return sorted(held)
+
+
 def unread_mentions(texts, workflow_prefix):
     """The workflows that mention the reusable workflow more often than the
     reader resolved a caller in them: "cannot tell", which holds a delete
