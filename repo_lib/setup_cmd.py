@@ -2280,6 +2280,7 @@ def _run(args, log=None):
     )
 
     gh.require_gh()
+    gh.wait_for_hourly_limit()
     # Before any repository read or write: a run with no usable credentials
     # can only fail, and failing per step buries the one line that explains
     # every one of those failures. `--app` gets its own check because the

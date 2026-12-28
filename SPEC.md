@@ -32,6 +32,13 @@ publishes as the App at all (nothing reads it, and nothing binds `lanes`
 until one does), and is otherwise written so the binding and the pair can
 never name different Apps.
 
+One pass over the fleet can need more than GitHub's hourly allowance of
+requests. So before a run reads anything it checks what is left, and with
+fewer than 500 says how long it is waiting and carries on after the reset,
+rather than failing that repository and every one behind it. It never waits
+partway through, where the pause would leave its checks stale: a limit that
+runs out there is reported, and the next pass finishes the work.
+
 The dependency batches share one credential, the update App's
 `UPDATE_APP_ID` and `UPDATE_APP_PRIVATE_KEY`, in an `update` environment:
 they all open pull requests as the same App, so an operator supplies it once
