@@ -10,12 +10,19 @@ screenshot comment workflow, mikelward/ci-screenshots, are reusable
 workflows. A secret passed to
 one by name reaches the runner of every job in it: for a batch, the
 untrusted update job that runs whatever the batch resolved, with sudo. So
-each reads its credential from an environment named after it, which only
-its clean publish (or commit) job declares, and a caller passes
+each reads its credential from an environment only its clean publish (or
+commit) job declares -- one named after it, except that the batches share
+`update`, below -- and a caller passes
 `secrets: inherit`, the only route by which an environment secret reaches
 a called workflow. A copy left as a repository secret still reaches the
 untrusted job through `inherit`, so the fix is a move, not a copy: set it
 in the environment, then delete the repository one.
+
+Every batch opens its pull requests as the same App, so they share one
+credential: `UPDATE_APP_ID` and `UPDATE_APP_PRIVATE_KEY`, in the `update`
+environment. A hub not in `SHARED_HUBS` yet still reads its own names from
+the environment named after it; `repo setup` fills those from the shared
+pair, so an operator only ever supplies the one.
 
 The lanes App credential -- `LANES_APP_ID` and `LANES_APP_PRIVATE_KEY`,
 which mikelward/lanes's `init`, `attest` and `gate` modes publish the
@@ -43,6 +50,14 @@ import yaml
 from repo_lib import gh
 
 BATCH_HUBS = ("npm-update", "gradle-update", "rust-update", "go-update", "dwl-update")
+
+UPDATE_APP_ID = "UPDATE_APP_ID"
+UPDATE_APP_PRIVATE_KEY = "UPDATE_APP_PRIVATE_KEY"
+UPDATE_CREDENTIALS = (UPDATE_APP_ID, UPDATE_APP_PRIVATE_KEY)
+UPDATE_ENV = "update"
+# The hubs whose workflow reads the shared pair. A hub joins only after every
+# repository calling it holds the pair, or its next run opens nothing.
+SHARED_HUBS = ("go-update",)
 
 COMMIT_ARTIFACT_TOKEN = "CI_COMMIT_ARTIFACT_TOKEN"
 COMMIT_ARTIFACT_ENV = "ci-commit-artifact"
@@ -155,6 +170,47 @@ def hub_workflow(hub):
     return f"mikelward/{hub}/"
 
 
+# What identifies a caller of any batch: readers of a `uses:` prefix take one
+# or several.
+UPDATE_WORKFLOWS = tuple(hub_workflow(hub) for hub in BATCH_HUBS)
+
+
+def _prefixes(workflow_prefix):
+    return (workflow_prefix,) if isinstance(workflow_prefix, str) else workflow_prefix
+
+
+def workflow_name(workflow_prefix):
+    """How prose names the reusable workflow (or any one of several)."""
+    return " or ".join(prefix.rstrip("/") for prefix in _prefixes(workflow_prefix))
+
+
+def update_required(texts):
+    """Whether a workflow here calls a batch that reads the shared pair."""
+    return any(
+        callers(texts, hub_workflow(hub)) or unread_mentions(texts, hub_workflow(hub)) for hub in SHARED_HUBS
+    )
+
+
+def update_usable(names):
+    """Whether `names` hold the shared pair, whole."""
+    return set(UPDATE_CREDENTIALS) <= set(names)
+
+
+def workflows_naming(texts, names):
+    """The workflows whose text names any of `names` -- a secret a job reads
+    directly, which no reusable workflow's caller shows. A whole name only:
+    `GRADLE_UPDATE_APP_ID` does not name `UPDATE_APP_ID`."""
+    wanted = re.compile(
+        r"(?<![A-Z0-9_])(?:" + "|".join(map(re.escape, names)) + r")(?![A-Z0-9_])", re.IGNORECASE
+    )
+
+    def reads(text):
+        doc = _document(text)
+        return any(wanted.search(string) for string in ([text] if doc is _REJECTED else _strings(doc)))
+
+    return sorted(name for name, text in texts.items() if reads(text))
+
+
 def callers(texts, workflow_prefix):
     """Every workflow in `texts` (name -> text) that calls the reusable
     workflow at `workflow_prefix` from a job, with `caller_inherits`'s
@@ -219,12 +275,12 @@ def unread_mentions(texts, workflow_prefix):
     for name, text in texts.items():
         resolved = set()
         _caller_verdicts(text, workflow_prefix, resolved)
-        if _reference_count(text, workflow_prefix) > len(resolved):
+        if sum(_reference_count(text, prefix) for prefix in _prefixes(workflow_prefix)) > len(resolved):
             unread.append(name)
     return sorted(unread)
 
 
-FLEET_CREDENTIALS = tuple(name for hub in BATCH_HUBS for name in batch_credentials(hub)) + (
+FLEET_CREDENTIALS = UPDATE_CREDENTIALS + tuple(name for hub in BATCH_HUBS for name in batch_credentials(hub)) + (
     COMMIT_ARTIFACT_TOKEN,
     *SCREENSHOTS_CREDENTIALS,
     LANES_APP_ID,
@@ -236,6 +292,8 @@ def home_environment(name):
     """The environment a fleet credential belongs in, or None for a name
     that is not one. Case-insensitive, as GitHub treats secret names."""
     name = name.upper()
+    if name in UPDATE_CREDENTIALS:
+        return UPDATE_ENV
     for hub in BATCH_HUBS:
         if name in batch_credentials(hub):
             return hub
@@ -670,7 +728,7 @@ def _caller_verdicts(text, workflow_prefix, resolved=None):
     caller it could not read. `_lanes_jobs` was given this discipline
     first and the generic path was left mixing node and occurrence counts
     (Codex, mikelward/repo#36, twice)."""
-    prefix = workflow_prefix.lower()
+    prefix = tuple(p.lower() for p in _prefixes(workflow_prefix))
     resolved = set() if resolved is None else resolved
     verdicts = []
     for job in _jobs(_document(text)).values():

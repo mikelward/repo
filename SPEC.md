@@ -32,6 +32,21 @@ publishes as the App at all (nothing reads it, and nothing binds `lanes`
 until one does), and is otherwise written so the binding and the pair can
 never name different Apps.
 
+The dependency batches share one credential, the update App's
+`UPDATE_APP_ID` and `UPDATE_APP_PRIVATE_KEY`, in an `update` environment:
+they all open pull requests as the same App, so an operator supplies it once
+and never per language. The hubs move to it one at a time, each only once
+every repository calling it holds the pair (`SHARED_HUBS`). Until a hub
+moves, the run also fills that hub's own `<HUB>_APP_ID` and
+`<HUB>_APP_PRIVATE_KEY` from the shared pair, unless a value for one of its
+own names is supplied or the environment holds half of that pair (half of
+one App's pair is never completed from another's; `--rotate` replaces both
+halves). Once it has moved, its own names are deleted, except where a
+workflow in the repository reads one directly: that is reported.
+
+A credential whose reusable workflow nothing calls is deleted as unused,
+unless a workflow in the repository reads it directly: then it is left as is.
+
 A batch hub's PAT is superseded once that hub's App pair is held: the hubs
 try the App first, so the PAT would only wait to expire. The run deletes
 it wherever it sits, and a supplied one is not written. The PAT is
