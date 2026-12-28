@@ -222,6 +222,10 @@ class FakeGh:
         self.fail_delete_branch_on_merge = False
         self.pull_request_creation_policy = "collaborators_only"
         self.fail_pull_request_creation_policy = False
+        self.dependabot = '{"enabled": false, "paused": false}'  # None is a 404
+        self.fail_dependabot = False
+        self.fail_delete_dependabot = False
+        self.dependabot_deletes = []
         self.watch_subscription = None  # None (404), "subscribed", "ignored", or raw string
         self.fail_watch_subscription = False
         self.fail_delete_watch_subscription = False
@@ -783,6 +787,17 @@ class FakeGh:
                 return json.dumps({"name": "auto-assign-issues.yml"}) + "\n"
             raise gh.GhError("gh: HTTP 404: Not Found\n")
 
+        if endpoint.endswith("/automated-security-fixes") and endpoint.startswith("repos/"):
+            if method == "DELETE":
+                if self.fail_delete_dependabot:
+                    raise gh.GhError("gh: HTTP 403: forbidden\n")
+                self.dependabot_deletes.append(endpoint)
+                return ""
+            if self.fail_dependabot:
+                raise gh.GhError("gh: HTTP 500: boom\n")
+            if self.dependabot is None:
+                raise gh.GhError("gh: HTTP 404: Not Found\n")
+            return self.dependabot + "\n"
         if endpoint.endswith("/subscription") and endpoint.startswith("repos/"):
             if method == "DELETE":
                 if self.fail_delete_watch_subscription:
@@ -10549,6 +10564,62 @@ class DeleteBranchOnMergeStepTest(unittest.TestCase):
         self.assertIn("failed on: delete-branch-on-merge", err)
         self.assertEqual(fake.patches, [])
         self.assertEqual(fake.written_secrets, [("TOKEN", REPO, "lanes", b"sekrit")])
+
+
+class DependabotStepTest(unittest.TestCase):
+    ON = '{"enabled": true, "paused": false}'
+
+    def _fake(self, **over):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        for name, value in over.items():
+            setattr(fake, name, value)
+        return fake
+
+    def test_off_or_not_enabled_needs_nothing(self):
+        for state in ('{"enabled": false, "paused": false}', None):
+            with self.subTest(state=state):
+                fake = self._fake(dependabot=state)
+                # No --force: an idle run asks for no confirmation.
+                code, _out, err = _run(fake, ["--no-rules", REPO])
+                self.assertEqual(code, 0, err)
+                self.assertEqual(fake.dependabot_deletes, [])
+
+    def test_on_is_turned_off_after_confirmation(self):
+        fake = self._fake(dependabot=self.ON)
+        code, out, err = _run(fake, ["--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("stdin is not a terminal", err)
+        self.assertEqual(fake.dependabot_deletes, [])
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.dependabot_deletes, [f"repos/{REPO}/automated-security-fixes"])
+        self.assertIn(f"{REPO}: turned off Dependabot security updates", out)
+
+    def test_a_dry_run_reports_without_changing(self):
+        fake = self._fake(dependabot=self.ON)
+        code, out, err = _run(fake, ["--dry-run", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn("  Dependabot security updates:\n    turn off", out)
+        self.assertEqual(fake.dependabot_deletes, [])
+
+    def test_a_failure_or_an_unknown_answer_fails_the_step(self):
+        for over, message in (
+            ({"fail_dependabot": True}, "could not read Dependabot security updates"),
+            ({"dependabot": "[]"}, "could not parse Dependabot security updates"),
+            ({"dependabot": "{}"}, "could not parse Dependabot security updates"),
+            (
+                {"dependabot": self.ON, "fail_delete_dependabot": True},
+                "could not turn off Dependabot security updates",
+            ),
+        ):
+            with self.subTest(over=over):
+                fake = self._fake(**over)
+                code, _out, err = _run(fake, ["--force", "--no-rules", REPO])
+                self.assertEqual(code, 1)
+                self.assertIn(message, err)
+                self.assertIn("failed on: dependabot", err)
+                self.assertEqual(fake.dependabot_deletes, [])
 
 
 class PullRequestCreationPolicyStepTest(unittest.TestCase):

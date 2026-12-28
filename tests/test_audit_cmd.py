@@ -115,6 +115,8 @@ class FakeGh:
         self.delete_branch_on_merge_fails = None  # gh stderr text, or None
         self.pull_request_creation_policy = "collaborators_only"
         self.pull_request_creation_policy_fails = None  # gh stderr text, or None
+        self.dependabot = '{"enabled": false, "paused": false}'  # None is a 404
+        self.dependabot_fails = None  # gh stderr text, or None
         self.watch_subscription = None  # None (404), "subscribed", "ignored", or raw string
         self.watch_subscription_fails = None  # gh stderr text, or None
         self.artifact_retention_days = 2
@@ -484,6 +486,12 @@ class FakeGh:
         self.calls.append(list(args))
         assert args[0] == "api", args
         endpoint = args[1]
+        if endpoint.endswith("/automated-security-fixes") and endpoint.startswith("repos/"):
+            if self.dependabot_fails is not None:
+                return False, self.dependabot_fails
+            if self.dependabot is None:
+                return False, "gh: HTTP 404: Not Found\n"
+            return True, self.dependabot + "\n"
         if endpoint.endswith("/subscription") and endpoint.startswith("repos/"):
             if self.watch_subscription_fails is not None:
                 return False, self.watch_subscription_fails
@@ -2182,6 +2190,39 @@ class WatchSubscriptionAuditTest(unittest.TestCase):
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 1)
         self.assertIn(f"could not read watch subscription on {REPO}:", err)
+
+
+class DependabotAuditTest(unittest.TestCase):
+    def test_off_or_not_enabled_is_ok(self):
+        for state in ('{"enabled": false, "paused": false}', None):
+            with self.subTest(state=state):
+                fake = FakeGh()
+                fake.dependabot = state
+                code, out, err = _run(fake, [REPO])
+                self.assertEqual(code, 0, err)
+                self.assertIn("[ok] Dependabot security updates are off", out)
+
+    def test_on_is_a_fix_naming_setup(self):
+        fake = FakeGh()
+        fake.dependabot = '{"enabled": true, "paused": false}'
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"[FIX] Dependabot opens its own pull requests on {REPO}", out)
+        self.assertIn(f"`repo setup {REPO}` turns that off", out)
+
+    def test_an_unknown_answer_is_a_gap(self):
+        fake = FakeGh()
+        fake.dependabot = "{}"
+        code, out, _err = _run(fake, [REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("[GAP] could not parse Dependabot security updates", out)
+
+    def test_a_failed_read_exits_1(self):
+        fake = FakeGh()
+        fake.dependabot_fails = "gh: HTTP 500: boom\n"
+        code, _out, err = _run(fake, [REPO])
+        self.assertEqual(code, 1)
+        self.assertIn(f"could not read Dependabot security updates on {REPO}:", err)
 
 
 class ArtifactRetentionAuditTest(unittest.TestCase):

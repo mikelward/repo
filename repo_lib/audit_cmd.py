@@ -550,6 +550,33 @@ def audit_watch_subscription(repo, ok, fix, gap):
         ok("watch subscription is participating and @mentions only")
 
 
+def audit_dependabot(repo, ok, fix, gap):
+    """Whether Dependabot opens its own security update pull requests. The
+    weekly batches are the fleet's one source of dependency pull requests,
+    and a setup pass turns Dependabot's off, so this is a [FIX]. A 404 is
+    GitHub's answer where Dependabot is not enabled at all."""
+    ok_read, output = gh.try_run(["api", f"repos/{repo}/automated-security-fixes"])
+    if not ok_read:
+        if "404" in output or "Not Found" in output:
+            ok("Dependabot security updates are off")
+            return
+        error_lines(f"could not read Dependabot security updates on {repo}:", output)
+        raise SystemExit(1)
+    try:
+        enabled = json.loads(output)["enabled"]
+    except (ValueError, KeyError, TypeError):
+        enabled = None
+    if enabled is False:
+        ok("Dependabot security updates are off")
+    elif enabled is True:
+        fix(
+            f"Dependabot opens its own pull requests on {repo}, beside the weekly batches; "
+            f"`repo setup {repo}` turns that off"
+        )
+    else:
+        gap(f"could not parse Dependabot security updates on {repo}; check the setting by hand")
+
+
 ACTIONS_ARTIFACT_RETENTION_DAYS = 2
 
 
@@ -1808,6 +1835,7 @@ def run(args):
     audit_delete_branch_on_merge(repo, ok, fix)
     audit_pull_request_creation_policy(repo, ok, fix, gap)
     audit_watch_subscription(repo, ok, fix, gap)
+    audit_dependabot(repo, ok, fix, gap)
     audit_artifact_retention(repo, ok, fix, gap)
     audit_release_tags(repo, ok, fix, gap)
     audit_pull_request_target(repo, ok, fix, gap)
