@@ -337,7 +337,9 @@ converge on the same result -- behind one combined plan and a single
 confirmation for the whole repository -- with `--force` meaning only
 "apply without asking"; it waives no guard. By default it prints only what it
 actually changed, so `repo list | xargs -n1 repo setup --force` stays
-quiet across an already-in-shape fleet; `-v`/`--verbose` shows the full
+quiet across an already-in-shape fleet; when GitHub's hourly request limit
+is nearly used up, it says so and waits for the reset (up to an hour) before
+starting the next repository; `-v`/`--verbose` shows the full
 plan (what a repository already has, not just what moved) and a
 progress line per step, for a closer look at one repository or a run
 you're debugging. Converging a repository that was missing scaffold

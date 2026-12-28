@@ -199,6 +199,7 @@ class FakeGh:
 
     def __init__(self):
         self.calls = []
+        self.requests_left = 5000
         # The pull_request_target Actions policy (repo_lib.event_policy).
         self.events = EventPolicyFake()
         # -- ruleset step state (unchanged) --
@@ -685,6 +686,10 @@ class FakeGh:
                 f"X-OAuth-Scopes: {', '.join(self.token_scopes)}\n" if self.token_scopes is not None else ""
             )
             return f"HTTP/2.0 200 OK\n{header}\n{{}}"
+        if args[1] == "rate_limit":
+            if self.auth_fails is not None:
+                raise gh.GhError(self.auth_fails)
+            return f"{self.requests_left} 0\n"
         if args[1] == "graphql":
             assert any(a.startswith("query=") and "reviewDecision" in a for a in args), args
             if self.review_state_fails:
@@ -3968,16 +3973,16 @@ class CredentialPreflightTest(unittest.TestCase):
         code, _, err = _run(fake, ["--force", REPO])
         self.assertEqual(code, 2)
         self.assertIn("gh auth login", err)
-        # The preflight read itself, and nothing after it: no repository
-        # read, and above all no write.
-        self.assertEqual(fake.calls, [["api", "user", "--jq", ".login"]])
+        # The preflight reads themselves, and nothing after them: no
+        # repository read, and above all no write.
+        self.assertEqual([call[1] for call in fake.calls], ["rate_limit", "user"])
 
     def test_an_expired_token_is_a_refusal_too(self):
         fake = FakeGh()
         fake.auth_fails = "gh: HTTP 401: Bad credentials (https://api.github.com/user)\n"
         code, _, err = _run(fake, ["--force", REPO])
         self.assertEqual(code, 2)
-        self.assertEqual(fake.calls, [["api", "user", "--jq", ".login"]])
+        self.assertEqual([call[1] for call in fake.calls], ["rate_limit", "user"])
 
     def test_a_probe_failure_that_is_not_a_refusal_does_not_stop_the_run(self):
         # A 500 says nothing about the token (Codex, mikelward/repo#60).
@@ -3991,6 +3996,16 @@ class CredentialPreflightTest(unittest.TestCase):
         self.assertIn("could not check this gh token", err)
         self.assertIn("500", err)
         self.assertTrue(fake.patches, "the run went on to do its work")
+
+    def test_a_run_waits_for_the_hourly_limit_before_reading_the_repository(self):
+        fake = FakeGh()
+        fake.requests_left = 3
+        before = []
+        with patch("time.sleep", side_effect=lambda _seconds: before.extend(c[1] for c in fake.calls)):
+            code, _, err = _run(fake, ["--force", "--no-rules", "--no-bootstrap", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(before, ["rate_limit"])
+        self.assertIn("3 GitHub requests left this hour -- waiting", err)
 
     def test_working_credentials_cost_one_read(self):
         fake = FakeGh()
