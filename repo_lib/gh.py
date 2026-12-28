@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import time
 
-from repo_lib.common import error, error_lines, info, warn, warn_lines
+from repo_lib.common import error, error_lines, info, is_server_error, warn, warn_lines
 
 
 class GhError(Exception):
@@ -146,6 +146,30 @@ def _is_mutating(argv, kwargs):
         return False
 
 
+# Seconds before each retry of a call GitHub answered with a 5xx.
+_SERVER_ERROR_RETRY_DELAYS = (2, 5, 10)
+
+
+def _run_subprocess(argv, **kwargs):
+    """subprocess.run(argv, **kwargs), retrying what is known to be passing:
+    a 5xx on a read or on `gh secret set`, and the secondary rate limit (see
+    below). Setting a secret is the one write retried, since repeating it
+    ends the same way whether or not the failed attempt landed, and the
+    waits are seconds. Any other write may not be safe to repeat."""
+    safe = argv[:3] == ["gh", "secret", "set"] or not _is_mutating(argv, kwargs)
+    proc = _run_subprocess_retrying_secondary_rate_limit(argv, **kwargs)
+    for delay in _SERVER_ERROR_RETRY_DELAYS if safe else ():
+        if proc.returncode == 0:
+            break
+        stderr_text = proc.stderr if isinstance(proc.stderr, str) else proc.stderr.decode(errors="replace")
+        if not is_server_error(stderr_text):
+            break
+        info(f"GitHub had a server error -- trying again in {delay}s")
+        time.sleep(delay)
+        proc = _run_subprocess_retrying_secondary_rate_limit(argv, **kwargs)
+    return proc
+
+
 def _run_subprocess_retrying_secondary_rate_limit(argv, **kwargs):
     """subprocess.run(argv, **kwargs), retrying only GitHub's secondary rate
     limit on a plain read (see _is_mutating) -- every other failure, the
@@ -172,7 +196,7 @@ def _run_subprocess_retrying_secondary_rate_limit(argv, **kwargs):
 
 def run(args):
     """Run `gh <args>`, return stdout. Raises GhError(stderr) on failure."""
-    proc = _run_subprocess_retrying_secondary_rate_limit(["gh", *args], capture_output=True, text=True)
+    proc = _run_subprocess(["gh", *args], capture_output=True, text=True)
     if proc.returncode != 0:
         raise GhError(proc.stderr)
     return proc.stdout
@@ -184,7 +208,7 @@ def try_run(args):
     For call sites that need to inspect a failure (a 404 vs. everything
     else) rather than treat any nonzero exit identically.
     """
-    proc = _run_subprocess_retrying_secondary_rate_limit(["gh", *args], capture_output=True, text=True)
+    proc = _run_subprocess(["gh", *args], capture_output=True, text=True)
     if proc.returncode == 0:
         return True, proc.stdout
     return False, proc.stderr
@@ -195,7 +219,7 @@ def run_with_input(args, input_bytes):
     Raises GhError(stderr) on failure. Bytes, not text -- `gh secret set`
     is the one subcommand here whose payload is an opaque secret value,
     not something to decode/re-encode through a text codec."""
-    proc = _run_subprocess_retrying_secondary_rate_limit(
+    proc = _run_subprocess(
         ["gh", *args], input=input_bytes, capture_output=True
     )
     if proc.returncode != 0:

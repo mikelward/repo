@@ -42,6 +42,30 @@ class ErrorLinesTest(unittest.TestCase):
         self.assertEqual(_stderr(common.error_lines, "headline", None), "error: headline\n")
 
 
+class AdviceTest(unittest.TestCase):
+    def test_a_finding_says_whether_it_clears_and_what_fixes_it(self):
+        self.assertEqual(
+            common.finding("it broke.", "mend it."),
+            "it broke.\n  Temporary: no, it stays until fixed.\n  To fix: mend it.",
+        )
+
+    def test_a_failed_call_says_whether_it_clears(self):
+        for text, said in (
+            ("failed to set secret: HTTP 500 (https://api.github.com/x)", "Temporary: yes, a fault at GitHub's end."),
+            ("gh: API rate limit exceeded (HTTP 403)", "Temporary: yes, GitHub's request limit."),
+            ("error connecting to api.github.com", "Temporary: probably,"),
+            ("gh: Bad credentials (HTTP 401)", "Temporary: no. Run `gh auth login`"),
+            ("gh: Resource not accessible (HTTP 403)", "Temporary: no, GitHub refused it."),
+        ):
+            with self.subTest(text):
+                got = _stderr(common.error_lines, "could not do it:", text)
+                self.assertTrue(got.startswith(f"error: could not do it:\n  {text}\n  {said}"), got)
+
+    def test_a_failure_that_says_nothing_of_the_kind_gets_no_guess(self):
+        got = _stderr(common.error_lines, "could not do it:", "gh: Not Found (HTTP 404)")
+        self.assertEqual(got, "error: could not do it:\n  gh: Not Found (HTTP 404)\n")
+
+
 class WarnLinesTest(unittest.TestCase):
     def test_the_headline_is_a_warning_and_details_are_indented(self):
         # The error_lines shape at warning level, for a failure the run

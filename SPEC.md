@@ -39,6 +39,12 @@ rather than failing that repository and every one behind it. It never waits
 partway through, where the pause would leave its checks stale: a limit that
 runs out there is reported, and the next pass finishes the work.
 
+A server error from GitHub is tried again a few times where repeating the call is
+safe: a read, or setting a secret.
+
+Every error and warning says what is wrong, whether it clears by itself, and what
+fixes it.
+
 The dependency batches share one credential, the update App's
 `UPDATE_APP_ID` and `UPDATE_APP_PRIVATE_KEY`, in an `update` environment:
 they all open pull requests as the same App, so an operator supplies it once

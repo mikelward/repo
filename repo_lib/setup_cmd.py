@@ -97,7 +97,7 @@ from dataclasses import dataclass, field, replace
 from typing import Optional
 
 from repo_lib import apps, common, config, credentials, event_policy, gh, rules, scaffold, secrets_cmd, tag_rules
-from repo_lib.common import error, error_lines, info, warn
+from repo_lib.common import error, error_lines, finding, indented, info, warn
 
 # The lookaheads reject `.` and `..` components: made of allowed
 # characters, but as path segments spliced into `repos/{repo}/...` they
@@ -670,7 +670,7 @@ def _plan_credentials(repo, specs, rotate=False):
 
     def move(
         label, names, listed, env_secrets, env, caller_desc, inherits, usable, suggest, recheck,
-        how=None, hint="convert the caller to `secrets: inherit` first", keep=True,
+        how=None, hint="merge a pull request that gives the calling job `secrets: inherit`", keep=True,
         superseded=lambda held: (),
     ):
         at_repo = [name for name in names if name in repo_secrets]
@@ -708,9 +708,11 @@ def _plan_credentials(repo, specs, rotate=False):
                 )
             left = ", ".join(dict.fromkeys(supplied + at_repo))
             plan.unfixed.append(
-                f"{label}: {how}, so a credential in the '{env}' environment would never reach "
-                f"it -- {hint}"
-                + (f"; {left} left as is" if left else "")
+                finding(
+                    f"{label}: {how}, so a credential in the '{env}' environment would never reach it."
+                    + (f" {left} left as is." if left else ""),
+                    f"{hint}, then run `repo setup` again.",
+                )
             )
             return
         def recheck_all():
@@ -778,9 +780,15 @@ def _plan_credentials(repo, specs, rotate=False):
                 plan.lines.append(f"{label}: the credential lives in the '{env}' environment")
         else:
             flags = " ".join(f"--credential {name}=PATH" for name in suggest(held_after))
-            stays = f"; {', '.join(at_repo)} stays a repository secret until then" if at_repo else ""
+            stays = f" {', '.join(at_repo)} stays a repository secret until then." if at_repo else ""
             plan.unfixed.append(
-                f"{label}: environment '{env}' holds no credential -- pass {flags} to set one{stays}"
+                finding(
+                    f"{label}: environment '{env}' holds no credential, so the workflow that needs it "
+                    f"fails.{stays}",
+                    f"run `repo setup {repo} {flags}`, or list "
+                    f"{'it' if flags.count('--credential') == 1 else 'them'} in the config file "
+                    f"(README) and run `repo setup` again.",
+                )
             )
             for name in supplied:
                 # Said whatever the verbosity, like every other supplied
@@ -915,8 +923,10 @@ def _plan_credentials(repo, specs, rotate=False):
                 for step in plan.moves[moves_before:]:
                     step.recheck = still_open(step.recheck)
                 plan.unfixed.append(
-                    f"{label}: environment '{env}' not restricted to '{default}' -- {ran}; run it on "
-                    f"another event first"
+                    finding(
+                        f"{label}: environment '{env}' not restricted to '{default}': {ran}.",
+                        "merge a pull request that runs it on another event, then run `repo setup` again.",
+                    )
                 )
                 return True
             if wrong is not None and policy != []:
@@ -924,15 +934,22 @@ def _plan_credentials(repo, specs, rotate=False):
                 # is not told apart here, so nothing moves behind it.
                 stays = hold_moves(f"the '{env}' environment's policy may not admit the workflow that reads it")
                 plan.unfixed.append(
-                    f"{label}: environment '{env}' {wrong}, and {ran} -- run it on another event, then "
-                    f"restrict the environment to '{default}' in its settings; a policy someone set is "
-                    f"not rewritten" + (f"; {', '.join(stays)} stays as is until then" if stays else "")
+                    finding(
+                        f"{label}: environment '{env}' {wrong}, and {ran}."
+                        + (f" {', '.join(stays)} stays as is until this is fixed." if stays else ""),
+                        f"merge a pull request that runs it on another event, restrict the environment "
+                        f"to '{default}' in the repository's settings (setup doesn't change a policy "
+                        f"someone set), then run `repo setup` again.",
+                    )
                 )
                 return True
             stays = hold_moves(f"{ran}, so it would never read the credential there")
             plan.unfixed.append(
-                f"{label}: {ran}, so a credential in '{env}' never reaches it -- run it on another event first"
-                + (f"; {', '.join(stays)} stays as is" if stays else "")
+                finding(
+                    f"{label}: {ran}, so a credential in '{env}' never reaches it."
+                    + (f" {', '.join(stays)} stays as is." if stays else ""),
+                    "merge a pull request that runs it on another event, then run `repo setup` again.",
+                )
             )
             return True
 
@@ -1012,9 +1029,12 @@ def _plan_credentials(repo, specs, rotate=False):
                 f"not placed where such a branch reads it"
             )
             plan.unfixed.append(
-                f"{label}: environment '{env}' {wrong} -- restrict it to '{default}' in the "
-                f"environment's settings; a policy someone set is not rewritten"
-                + (f"; {', '.join(stays)} stays a repository secret until then" if stays else "")
+                finding(
+                    f"{label}: environment '{env}' {wrong}."
+                    + (f" {', '.join(stays)} stays a repository secret until this is fixed." if stays else ""),
+                    f"restrict it to '{default}' in the repository's environment settings (setup "
+                    f"doesn't change a policy someone set), then run `repo setup` again.",
+                )
             )
         return True
 
@@ -1031,10 +1051,13 @@ def _plan_credentials(repo, specs, rotate=False):
         mentioned = prefix if isinstance(prefix, str) else credentials.workflow_name(prefix)
         if unread:
             plan.unfixed.append(
-                f"{label}: {credentials.workflow_labels(unread)} mentions {mentioned} in a shape "
-                f"this cannot read as a "
-                f"caller -- whether it is used there cannot be told, so nothing is deleted; write "
-                f"the caller as a job-level `uses:`, or delete the credential by hand"
+                finding(
+                    f"{label}: {credentials.workflow_labels(unread)} mentions {mentioned} in a shape "
+                    f"this cannot read as a caller, so whether it uses the credential cannot be told. "
+                    f"Nothing is set or deleted.",
+                    "merge a pull request that calls it with a job-level `uses:`, then run `repo "
+                    "setup` again. If it doesn't use the credential, delete the mention instead.",
+                )
             )
             return
 
@@ -1181,9 +1204,13 @@ def _plan_credentials(repo, specs, rotate=False):
                 unused(hub, names, listed, env_secrets, why, still_unnamed)
             elif any(name in repo_secrets or name in env_secrets or name in given for name in names):
                 plan.unfixed.append(
-                    f"{hub}: {credentials.workflow_labels(naming)} reads the hub's own credential -- point it "
-                    f"at {' and '.join(credentials.UPDATE_CREDENTIALS)} in the '{credentials.UPDATE_ENV}' "
-                    f"environment; {', '.join(names)} left as is"
+                    finding(
+                        f"{hub}: {credentials.workflow_labels(naming)} still reads the hub's own "
+                        f"credential. {', '.join(names)} left as is.",
+                        f"merge a pull request that makes it read "
+                        f"{' and '.join(credentials.UPDATE_CREDENTIALS)} from the "
+                        f"'{credentials.UPDATE_ENV}' environment, then run `repo setup` again.",
+                    )
                 )
             continue
 
@@ -1271,9 +1298,13 @@ def _plan_credentials(repo, specs, rotate=False):
         _supplied_app_id = given[app_id].value.decode(errors="replace").strip()
         if not (_supplied_app_id.isascii() and _supplied_app_id.isdigit() and int(_supplied_app_id) > 0):
             plan.unfixed.append(
-                f"{label}: the supplied {app_id} is not a positive integer App id, so the pair "
-                f"cannot authenticate as the App or bind the `{credentials.LANES_CHECK}` check -- "
-                f"fix the --credential value and rerun; {app_id}, {app_key} left as is"
+                finding(
+                    f"{label}: the supplied {app_id} is not a positive integer App id, so the pair "
+                    f"cannot authenticate as the App or bind the `{credentials.LANES_CHECK}` check. "
+                    f"{app_id}, {app_key} left as is.",
+                    f"correct {app_id} where you supply it (--credential or the config file), then run "
+                    f"`repo setup` again.",
+                )
             )
             return plan
     publishers = credentials.lanes_publishers(texts)
@@ -1287,9 +1318,12 @@ def _plan_credentials(repo, specs, rotate=False):
         # the destructive half of the same misreading (Codex,
         # mikelward/repo#36).
         plan.unfixed.append(
-            f"{label}: {credentials.workflow_labels(foreign)} hands {action} `app-id` and "
-            f"`app-private-key` from secrets that are not {app_id} and {app_key}, so it publishes "
-            f"as an App this tool does not manage; {app_id}, {app_key} left as is"
+            finding(
+                f"{label}: {credentials.workflow_labels(foreign)} hands {action} `app-id` and "
+                f"`app-private-key` from secrets that are not {app_id} and {app_key}, so it publishes "
+                f"as an App this tool does not manage. {app_id}, {app_key} left as is.",
+                f"merge a pull request that hands it {app_id} and {app_key}, then run `repo setup` again.",
+            )
         )
         return plan
     if incomplete:
@@ -1297,16 +1331,23 @@ def _plan_credentials(repo, specs, rotate=False):
         # not the ambient pattern: the pair is neither unused nor safely
         # moved for it. Held as is until the step takes both inputs.
         plan.unfixed.append(
-            f"{label}: {credentials.workflow_labels(incomplete)} hands {action} one of `app-id` and "
-            f"`app-private-key` without the other, so the step cannot authenticate as the App -- hand it "
-            f"both first; {app_id}, {app_key} left as is"
+            finding(
+                f"{label}: {credentials.workflow_labels(incomplete)} hands {action} one of `app-id` and "
+                f"`app-private-key` without the other, so the step cannot authenticate as the App. "
+                f"{app_id}, {app_key} left as is.",
+                "merge a pull request that hands it both, then run `repo setup` again.",
+            )
         )
         return plan
     if unread:
         plan.unfixed.append(
-            f"{label}: {credentials.workflow_labels(unread)} mentions {action} in a shape this "
-            f"cannot read as a step -- whether the App credential is used there cannot be told, so "
-            f"nothing is deleted; write it as a step-level `uses:`, or delete the credential by hand"
+            finding(
+                f"{label}: {credentials.workflow_labels(unread)} mentions {action} in a shape this "
+                f"cannot read as a step, so whether it uses the App credential cannot be told. Nothing "
+                f"is set or deleted.",
+                "merge a pull request that writes it as a step-level `uses:`, then run `repo setup` "
+                "again. If it doesn't use the credential, delete the mention instead.",
+            )
         )
         return plan
     indirect = credentials.lanes_indirect(texts)
@@ -1318,10 +1359,14 @@ def _plan_credentials(repo, specs, rotate=False):
         # publisher and lost the values, which GitHub never gives back
         # (Codex, mikelward/repo#36).
         plan.unfixed.append(
-            f"{label}: {credentials.workflow_labels(indirect)} names {app_id} or {app_key} with no "
-            f"{action} step this can read taking them -- a local composite action reads its own "
-            f"`action.yml`, which this does not; whether the credential is used there cannot be "
-            f"told, so nothing is moved or deleted"
+            finding(
+                f"{label}: {credentials.workflow_labels(indirect)} names {app_id} or {app_key} with no "
+                f"{action} step this can read taking them (a local composite action's own `action.yml` "
+                f"isn't read), so whether the credential is used there cannot be told. Nothing is moved "
+                f"or deleted.",
+                f"merge a pull request that hands them to a {action} step in the workflow itself, then "
+                f"run `repo setup` again.",
+            )
         )
         return plan
 
@@ -1428,11 +1473,15 @@ def _plan_credentials(repo, specs, rotate=False):
             # no repository copy, placement strands nothing, so a supplied
             # pair provisions freely even beside a forwarding call (Codex,
             # mikelward/repo#51).
-            line = (
-                f"{label}: {credentials.workflow_labels(called)} calls a reusable workflow this "
-                f"cannot read, which may be what publishes; {app_id}, {app_key} left as is"
+            plan.unfixed.append(
+                finding(
+                    f"{label}: {credentials.workflow_labels(called)} calls a reusable workflow this "
+                    f"cannot read, which may be what publishes. {app_id}, {app_key} left as is.",
+                    f"merge a pull request that runs {action} in a workflow of this repository, then "
+                    f"run `repo setup` again. If nothing here uses {app_id} and {app_key}, delete them "
+                    f"in the repository's settings.",
+                )
             )
-            plan.unfixed.append(line)
             for name in supplied_pair:
                 extra = (
                     f"{label}: {name} not set -- a reusable workflow this cannot read may forward "
@@ -1530,7 +1579,7 @@ def _plan_credentials(repo, specs, rotate=False):
             f"{credentials.workflow_labels(undeclared)} publishes the lanes status as the App "
             f"from a job that does not declare `environment: {label}`"
         ),
-        hint="declare the environment on every job that takes `app-id` first",
+        hint=f"merge a pull request that gives every job taking `app-id` `environment: {label}`",
         # The supplied id is also what `lanes` gets bound to, so a pair the
         # environment holds is kept only when the binding already names
         # that App: the binding then already agrees with whatever pair is
@@ -1563,12 +1612,7 @@ def _plan_credentials(repo, specs, rotate=False):
     ):
         return plan
     if on_default(publishers) and rested_state["ambient gate"]:
-        ambient = (
-            f"{label}: {credentials.workflow_labels(list(rested_state['ambient gate']))} runs "
-            f"{action} in `gate` mode with no App credential, so the required `{label}` status it "
-            f"posts is the ambient check-run a pull request's own workflow produces -- hand that "
-            f"step the pair too (mikelward/lanes's README, \"Trusted publishing\")"
-        )
+        ambient = credentials.ambient_gate_finding(on_default(texts))
         plan.unfixed.append(ambient)
         plan.binding_safe.append(ambient)
     if on_default(publishers) and not rested_state["status publishers"]:
@@ -1579,14 +1623,7 @@ def _plan_credentials(repo, specs, rotate=False):
         # by". The credential is placed and the environment settled either
         # way, since classify needs both; what is left is the caller's own
         # (Codex, mikelward/repo#36).
-        plan.unfixed.append(
-            f"{label}: {credentials.workflow_labels(sorted(on_default(publishers)))} hands {action} "
-            f"the App credential only to steps that publish no status -- `classify`, or a "
-            f"`mode` the action refuses to start on -- so the required "
-            f"`{label}` status is still the ambient check-run a pull request's own workflow "
-            f"produces -- hand the pair to the `init` and gate steps too (mikelward/lanes's "
-            f"README, \"Trusted publishing\")"
-        )
+        plan.unfixed.append(credentials.classify_only_finding(sorted(on_default(publishers))))
 
     # Bind the `lanes` required check to the App once the default branch
     # actually publishes the status as the App -- until then any producer of
@@ -2993,7 +3030,8 @@ def _run(args, log=None):
                     "    SKIPPED: would strand this repository -- its branch has no commits "
                     f"yet and {empty_branch_reason}"
                 )
-            lines += [f"    {line}" for line in rules.ambient_binding_lines(ambient_bindings)]
+            for line in rules.ambient_binding_lines(ambient_bindings):
+                lines += indented("    ", line)
             if ruleset_held:
                 lines.append(f"    HELD: {ruleset_held}")
             if refuse_repoint:
@@ -3070,7 +3108,8 @@ def _run(args, log=None):
         if full or not credentials_idle:
             lines.append("  fleet credentials:")
             lines += [f"    {line}" for line in credentials_plan.lines]
-            lines += [f"    NOT FIXED: {reason}" for reason in credentials_plan.unfixed]
+            for reason in credentials_plan.unfixed:
+                lines += indented("    NOT FIXED: ", reason)
             if refuse_repoint or refuse_credential_repoint:
                 # The write lines above describe the switch the plan would make;
                 # this run holds it (see the ruleset section, or -- under
@@ -4360,6 +4399,6 @@ def _run(args, log=None):
         warn(f"{repo}: {line}")
 
     if failed:
-        error("failed on: " + " ".join(failed))
+        error("failed on: " + " ".join(failed) + " (each is explained above)")
         raise SystemExit(1)
     return 0

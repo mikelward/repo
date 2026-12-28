@@ -5215,9 +5215,9 @@ class UpdatePlanTest(unittest.TestCase):
         # by editing each ruleset (maintainer, 2026-12-02): the line for
         # `lanes` says so, and the generic one still offers the hand edit.
         lanes, codex = rules.ambient_binding_lines(["lanes", "codex"])
-        self.assertIn("run this again", lanes)
+        self.assertIn("run `repo setup` again", lanes)
         self.assertNotIn("by hand", lanes)
-        self.assertIn("drops it", codex)
+        self.assertIn("drops this check", codex)
 
     def test_a_quiet_run_still_says_a_check_is_bound_to_github_actions(self):
         # The steady state of a repository this is true of: nothing to
@@ -6945,13 +6945,42 @@ class LanesCredentialStepTest(unittest.TestCase):
         code, out, err = _run(fake, ["--force", "--no-rules", REPO])
         self.assertEqual(code, 1)
         self.assertIn(
-            "not fixed: lanes: ci runs mikelward/lanes in `gate` mode with no App credential",
+            "not fixed: lanes: these CI jobs post `lanes` without the lanes App's credentials",
             err,
         )
-        self.assertNotIn("only to steps that publish no status", err)
+        self.assertIn("  Temporary: no, ", err)
+        self.assertIn("  To fix: merge a pull request that gives those jobs `environment: lanes`", err)
+        self.assertNotIn("only to steps that post no status", err)
         # Placed and shut regardless: this is a report, not a hold.
         self.assertEqual(fake.restricted, [("lanes", "main")])
         self.assertEqual(sorted(name for name, _e in fake.deleted_secrets), sorted(self.PAIR))
+
+    def test_a_gate_left_beside_a_credentialed_one_is_a_job_to_delete(self):
+        # Handing the leftover job the credential would be the wrong fix.
+        fake = self._publisher()
+        gate = """  {}:
+    runs-on: ubuntu-latest
+    {}
+    steps:
+      - uses: mikelward/lanes@main
+        with:
+          mode: gate
+"""
+        app = "          app-id: ${{ secrets.LANES_APP_ID }}\n          app-private-key: ${{ secrets.LANES_APP_PRIVATE_KEY }}\n"
+        fake.workflow_texts = {
+            "ci.yml": fake.workflow_texts["ci.yml"]
+            + gate.format("lanes", "if: always()")
+            + gate.format("finalize", "environment: lanes")
+            + app
+        }
+        fake.env_secret_names = {"lanes": set(self.PAIR)}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("old `gate` steps are left over from before the lanes App posted `lanes`, in jobs `lanes` in ci", err)
+        self.assertIn("  Temporary: no, they stay until removed.\n", err)
+        self.assertIn("  To fix: merge a pull request that removes the mikelward/lanes step without `app-id`", err)
+        self.assertIn("and the whole job where it does nothing else", err)
+        self.assertNotIn("without the lanes App's credentials", err)
 
     def test_a_policy_someone_set_is_reported_not_rewritten(self):
         fake = self._publisher()
@@ -6960,10 +6989,10 @@ class LanesCredentialStepTest(unittest.TestCase):
         code, out, err = _run(fake, ["--force", "--no-rules", REPO])
         self.assertEqual(code, 1)
         self.assertIn(
-            "not fixed: lanes: environment 'lanes' is restricted to 'release/*', not to 'main' alone -- "
-            "restrict it to 'main' in the environment's settings; a policy someone set is not rewritten",
+            "not fixed: lanes: environment 'lanes' is restricted to 'release/*', not to 'main' alone.\n",
             err,
         )
+        self.assertIn("To fix: restrict it to 'main'", err)
         self.assertEqual(fake.env_puts, [])
         self.assertEqual(fake.restricted, [])
 
@@ -7010,9 +7039,8 @@ class LanesCredentialStepTest(unittest.TestCase):
         code, out, err = _run(fake, ["--force", "--no-rules", REPO])
         self.assertEqual(code, 1)
         self.assertIn(
-            "not fixed: lanes: environment 'lanes' is restricted to 'release/*', not to 'main' alone -- "
-            "restrict it to 'main' in the environment's settings; a policy someone set is not "
-            "rewritten; LANES_APP_ID, LANES_APP_PRIVATE_KEY stays a repository secret until then",
+            "not fixed: lanes: environment 'lanes' is restricted to 'release/*', not to 'main' alone. "
+            "LANES_APP_ID, LANES_APP_PRIVATE_KEY stays a repository secret until this is fixed.",
             err,
         )
         self.assertEqual(fake.deleted_secrets, [])
@@ -7063,11 +7091,11 @@ class LanesCredentialStepTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(
             "not fixed: lanes: ci publishes the lanes status as the App from a job that does not declare "
-            "`environment: lanes`, so a credential in the 'lanes' environment would never reach it -- "
-            "declare the environment on every job that takes `app-id` first; LANES_APP_ID, "
-            "LANES_APP_PRIVATE_KEY left as is",
+            "`environment: lanes`, so a credential in the 'lanes' environment would never reach it. "
+            "LANES_APP_ID, LANES_APP_PRIVATE_KEY left as is.",
             err,
         )
+        self.assertIn("gives every job taking `app-id` `environment: lanes`", err)
         self.assertEqual(fake.deleted_secrets, [])
         # The environment is not touched while the credential is stranded.
         self.assertEqual(fake.restricted, [])
@@ -7131,7 +7159,7 @@ class LanesCredentialStepTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(
             "not fixed: lanes: ci hands mikelward/lanes one of `app-id` and `app-private-key` without the "
-            "other, so the step cannot authenticate as the App -- hand it both first; LANES_APP_ID, "
+            "other, so the step cannot authenticate as the App. LANES_APP_ID, "
             "LANES_APP_PRIVATE_KEY left as is",
             err,
         )
@@ -7172,7 +7200,7 @@ class LanesCredentialStepTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(
             "not fixed: lanes: ci calls a reusable workflow this cannot read, which may be what "
-            "publishes; LANES_APP_ID, LANES_APP_PRIVATE_KEY left as is",
+            "publishes. LANES_APP_ID, LANES_APP_PRIVATE_KEY left as is.",
             err,
         )
         self.assertEqual(fake.deleted_secrets, [])
@@ -7247,12 +7275,10 @@ class LanesCredentialStepTest(unittest.TestCase):
         code, out, err = _run(fake, ["--force", "--no-rules", REPO])
         self.assertEqual(code, 1)
         self.assertIn(
-            "not fixed: lanes: ci hands mikelward/lanes the App credential only to steps that publish "
-            "no status -- `classify`, or a `mode` the action refuses to start on -- so the required "
-            "`lanes` status is still the ambient check-run a pull request's own workflow produces "
-            "-- hand the pair to the `init` and gate steps too",
+            "not fixed: lanes: ci gives the lanes App's credentials only to steps that post no status",
             err,
         )
+        self.assertIn("gives the `init` and `gate` steps `app-id` and `app-private-key` too", err)
         # The move and the restriction still happen: classify needs both.
         self.assertEqual(sorted(fake.deleted_secrets), [("LANES_APP_ID", None), ("LANES_APP_PRIVATE_KEY", None)])
         self.assertEqual(fake.restricted, [("lanes", "main")])
@@ -7269,7 +7295,7 @@ class LanesCredentialStepTest(unittest.TestCase):
         self.assertIn(
             "not fixed: lanes: ci hands mikelward/lanes `app-id` and `app-private-key` from secrets "
             "that are not LANES_APP_ID and LANES_APP_PRIVATE_KEY, so it publishes as an App this "
-            "tool does not manage; LANES_APP_ID, LANES_APP_PRIVATE_KEY left as is",
+            "tool does not manage. LANES_APP_ID, LANES_APP_PRIVATE_KEY left as is",
             err,
         )
         # Neither moved nor deleted: a placement here would change nothing,
@@ -7291,8 +7317,7 @@ class LanesCredentialStepTest(unittest.TestCase):
         code, out, err = _run(fake, ["--force", "--no-rules", REPO])
         self.assertEqual(code, 1)
         self.assertIn(
-            "not fixed: lanes: ci hands mikelward/lanes the App credential only to steps that publish "
-            "no status -- `classify`, or a `mode` the action refuses to start on --",
+            "not fixed: lanes: ci gives the lanes App's credentials only to steps that post no status",
             err,
         )
 
@@ -7727,7 +7752,7 @@ class LanesCredentialStepTest(unittest.TestCase):
             )
         # Still reported, and still a failure for the exit status.
         self.assertEqual(code, 1)
-        self.assertIn("runs mikelward/lanes in `gate` mode with no App credential", err)
+        self.assertIn("these CI jobs post `lanes` without the lanes App's credentials", err)
         checks_rule = next(
             r for r in fake.puts[-1][1]["rules"] if r["type"] == "required_status_checks"
         )
@@ -9735,9 +9760,13 @@ class CredentialsStepTest(unittest.TestCase):
         code, out, err = _run(fake, ["--force", "--no-rules", REPO])
         self.assertEqual(code, 1)
         self.assertIn(
-            "not fixed: gradle-update: environment 'gradle-update' holds no credential -- pass "
-            "--credential UPDATE_APP_ID=PATH --credential UPDATE_APP_PRIVATE_KEY=PATH to set one; GRADLE_UPDATE_PAT stays a "
-            "repository secret until then",
+            "not fixed: gradle-update: environment 'gradle-update' holds no credential, so the "
+            "workflow that needs it fails. GRADLE_UPDATE_PAT stays a repository secret until then.",
+            err,
+        )
+        self.assertIn(
+            f"To fix: run `repo setup {REPO} --credential UPDATE_APP_ID=PATH "
+            "--credential UPDATE_APP_PRIVATE_KEY=PATH`",
             err,
         )
         self.assertIn("failed on: credential:gradle-update", err)
@@ -9757,10 +9786,11 @@ class CredentialsStepTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(
             "not fixed: gradle-update: gradle-update passes its secrets by name, so a "
-            "credential in the 'gradle-update' environment would never reach it -- convert the "
-            "caller to `secrets: inherit` first; GRADLE_UPDATE_PAT left as is",
+            "credential in the 'gradle-update' environment would never reach it. "
+            "GRADLE_UPDATE_PAT left as is.",
             err,
         )
+        self.assertIn("To fix: merge a pull request that gives the calling job `secrets: inherit`", err)
         self.assertEqual(fake.written_secrets, [])
         self.assertEqual(fake.deleted_secrets, [])
 
@@ -9785,8 +9815,7 @@ class CredentialsStepTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(
             "not fixed: gradle-update: gradle-update passes its secrets by name, so a "
-            "credential in the 'gradle-update' environment would never reach it -- convert the "
-            "caller to `secrets: inherit` first\n",
+            "credential in the 'gradle-update' environment would never reach it.\n",
             err,
         )
         self.assertNotIn("left as is", err)
@@ -10068,7 +10097,7 @@ class CredentialsStepTest(unittest.TestCase):
         fake.env_policies = {"gradle-update": ["release/*"]}
         code, out, err = _run(fake, ["--force", "--no-rules", REPO])
         self.assertEqual(code, 1)
-        self.assertIn("a policy someone set is not rewritten", err)
+        self.assertIn("setup doesn't change a policy someone set", err)
         self.assertEqual(fake.env_policies["gradle-update"], ["release/*"])
         self.assertEqual(fake.deleted_secrets, [])
 
@@ -10086,7 +10115,7 @@ class CredentialsStepTest(unittest.TestCase):
                     ["--force", "--no-rules", "--credential", f"CI_COMMIT_ARTIFACT_TOKEN={path}", REPO],
                 )
                 self.assertEqual(code, 1)
-                self.assertIn("environment 'ci-commit-artifact' not restricted to 'main' -- caller runs on", err)
+                self.assertIn("environment 'ci-commit-artifact' not restricted to 'main': caller runs on", err)
                 # The credential still moves, as it reaches the caller there.
                 self.assertEqual([w[0] for w in fake.written_secrets], ["CI_COMMIT_ARTIFACT_TOKEN"])
                 self.assertEqual(fake.deleted_secrets, [("CI_COMMIT_ARTIFACT_TOKEN", None)])
@@ -10109,7 +10138,8 @@ class CredentialsStepTest(unittest.TestCase):
         fake.env_policies = {"ci-commit-artifact": ["release/*"]}
         code, out, err = _run(fake, ["--force", "--no-rules", REPO])
         self.assertEqual(code, 1)
-        self.assertIn("a policy someone set is not rewritten; CI_COMMIT_ARTIFACT_TOKEN stays as is", err)
+        self.assertIn("setup doesn't change a policy someone set", err)
+        self.assertIn("CI_COMMIT_ARTIFACT_TOKEN stays as is", err)
         self.assertEqual(fake.deleted_secrets, [])
 
     def test_a_policy_changed_meanwhile_holds_a_refused_callers_move(self):
@@ -10157,8 +10187,11 @@ class CredentialsStepTest(unittest.TestCase):
         code, out, err = self._setup_shots(fake, ["SCREENSHOT_DIFF_R2_TOKEN"])
         self.assertEqual(code, 1)
         self.assertIn(
-            "not fixed: ci-screenshots: environment 'ci-screenshots' holds no credential -- pass "
-            "--credential SCREENSHOT_DIFF_R2_ACCOUNT_ID=PATH --credential SCREENSHOT_DIFF_R2_PUBLIC_URL=PATH",
+            "not fixed: ci-screenshots: environment 'ci-screenshots' holds no credential",
+            err,
+        )
+        self.assertIn(
+            "--credential SCREENSHOT_DIFF_R2_ACCOUNT_ID=PATH --credential SCREENSHOT_DIFF_R2_PUBLIC_URL=PATH`",
             err,
         )
         self.assertEqual(fake.written_secrets, [])
@@ -10208,7 +10241,7 @@ class CredentialsStepTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(
             "not fixed: ci-commit-artifact: ci mentions mikelward/ci-commit-artifact/ in a shape "
-            "this cannot read as a caller -- whether it is used there cannot be told, so nothing is deleted",
+            "this cannot read as a caller, so whether it uses the credential cannot be told. Nothing is set or deleted.",
             err,
         )
         self.assertIn(
@@ -10390,10 +10423,10 @@ class CredentialsStepTest(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertIn(
-            "not fixed: update: environment 'update' holds no credential -- pass --credential "
-            "UPDATE_APP_ID=PATH --credential UPDATE_APP_PRIVATE_KEY=PATH to set one",
+            "not fixed: update: environment 'update' holds no credential",
             err,
         )
+        self.assertIn("--credential UPDATE_APP_ID=PATH --credential UPDATE_APP_PRIVATE_KEY=PATH`", err)
         fake = self._consumer()
         fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_APP_ID", "GRADLE_UPDATE_APP_PRIVATE_KEY"}}
         code, out, err = _run(fake, ["--force", "-v", "--no-rules", REPO])
@@ -10417,7 +10450,8 @@ class CredentialsStepTest(unittest.TestCase):
         fake.env_secret_names = {"update": self.PAIR, "go-update": {"GO_UPDATE_APP_ID"}}
         code, out, err = _run(fake, ["--force", "-v", "--no-rules", REPO])
         self.assertEqual(code, 1)
-        self.assertIn("reads the hub's own credential -- point it at UPDATE_APP_ID", err)
+        self.assertIn("still reads the hub's own credential", err)
+        self.assertIn("makes it read UPDATE_APP_ID", err)
         self.assertEqual(fake.deleted_secrets, [])
 
     def test_a_pat_beside_the_app_pair_is_deleted(self):
@@ -10475,10 +10509,10 @@ class CredentialsStepTest(unittest.TestCase):
         code, out, err = _run(fake, ["--force", "--no-rules", REPO])
         self.assertEqual(code, 1)
         self.assertIn(
-            "pass --credential RUST_UPDATE_APP_PRIVATE_KEY=PATH to set one; "
             "RUST_UPDATE_APP_PRIVATE_KEY stays a repository secret until then",
             err,
         )
+        self.assertIn(f"`repo setup {REPO} --credential RUST_UPDATE_APP_PRIVATE_KEY=PATH`", err)
         self.assertEqual(fake.deleted_secrets, [])
         with tempfile.TemporaryDirectory() as tmp:
             path = _secret_file(tmp, "key.pem", b"-----BEGIN EXAMPLE-----")
