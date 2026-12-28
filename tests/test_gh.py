@@ -48,7 +48,7 @@ class HourlyLimitTest(unittest.TestCase):
         self.assertLessEqual(slept, 3660)
 
     def test_an_unreadable_limit_is_reported_and_does_not_wait(self):
-        for proc in (FakeCompletedProcess(1, stderr="gh: HTTP 502\n"), FakeCompletedProcess(0, stdout="null\n")):
+        for proc in (FakeCompletedProcess(1, stderr="gh: HTTP 404\n"), FakeCompletedProcess(0, stdout="null\n")):
             with self.subTest(proc=proc):
                 slept, err = self._wait(proc)
                 self.assertIsNone(slept)
@@ -228,6 +228,39 @@ class GhWrapperTest(unittest.TestCase):
                 gh.run(["api", "--method", "DELETE", "repos/o/r/environments/e"])
         self.assertEqual(mock_run.call_count, 1)
         mock_sleep.assert_not_called()
+
+    def _server_error(self, call, argv, ok, error="gh: Server Error (HTTP 500)\n"):
+        """(what `call(argv)` answered when GitHub fails once, waits)"""
+        proc = FakeCompletedProcess(1, stderr=error if isinstance(ok, str) else error.encode())
+        with patch(
+            "subprocess.run", side_effect=[proc, FakeCompletedProcess(0, stdout=ok)]
+        ), patch("repo_lib.gh.time.sleep") as sleep, redirect_stderr(StringIO()):
+            try:
+                answer = call(argv)
+            except gh.GhError as e:
+                answer = e
+        return answer, sleep.call_count
+
+    def test_a_server_error_is_retried_where_repeating_is_safe(self):
+        self.assertEqual(self._server_error(gh.run, ["api", "repos/o/r"], "{}"), ("{}", 1))
+        # The one write: setting a secret twice leaves what setting it once does.
+        self.assertEqual(
+            self._server_error(lambda a: gh.run_with_input(a, b"v"), ["secret", "set", "NAME"], b""), (b"", 1)
+        )
+
+    def test_a_server_error_on_any_other_write_is_not_retried(self):
+        answer, waits = self._server_error(gh.run, ["api", "--method", "DELETE", "repos/o/r"], "")
+        self.assertIsInstance(answer, gh.GhError)
+        self.assertEqual(waits, 0)
+
+    def test_a_lasting_server_error_still_fails(self):
+        proc = FakeCompletedProcess(1, stderr="gh: Server Error (HTTP 503)\n")
+        with patch("subprocess.run", return_value=proc) as run, patch(
+            "repo_lib.gh.time.sleep"
+        ), redirect_stderr(StringIO()):
+            with self.assertRaises(gh.GhError):
+                gh.run(["api", "repos/o/r"])
+        self.assertEqual(run.call_count, 4)
 
     def test_a_persistent_secondary_rate_limit_still_fails_cleanly(self):
         # More secondary-limit failures than the retry budget allows --

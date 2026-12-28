@@ -48,6 +48,7 @@ import urllib.parse
 import yaml
 
 from repo_lib import gh
+from repo_lib.common import finding
 
 BATCH_HUBS = ("npm-update", "gradle-update", "rust-update", "go-update", "dwl-update")
 
@@ -1382,6 +1383,71 @@ def lanes_ambient_gate(texts):
         name
         for name, text in texts.items()
         if any(unbacked for _u, _p, _d, _half, _pub, _foreign, unbacked in _lanes_jobs(text))
+    )
+
+
+def ambient_gate_finding(texts):
+    """What setup and audit both say of `lanes_ambient_gate`'s workflows, or
+    None when there are none.
+
+    A workflow that also runs `gate` with the App's credential has moved
+    over already: the step without it is what the move left behind, and the
+    fix is to remove it, not to hand it the credential. The rest of its job
+    may be real CI, so the advice is about the step."""
+    leftover, unhanded = [], []
+    for name in lanes_ambient_gate(texts):
+        bare, posts_as_app = [], False
+        for job_id, job in _jobs(_document(texts[name])).items():
+            steps = job.get("steps")
+            for step in steps if isinstance(steps, list) else ():
+                if not isinstance(step, dict) or not isinstance(step.get("uses"), str):
+                    continue
+                if not _is_lanes(step["uses"]) or _step_mode(step) != "gate":
+                    continue
+                handed = {key.lower() for key in _step_inputs(step) or {}} & LANES_INPUTS
+                if handed == LANES_INPUTS:
+                    posts_as_app = True
+                elif not handed:
+                    bare.append(f"`{job_id}`")
+        jobs = f"{' and '.join(dict.fromkeys(bare))} in {workflow_label(name)}"
+        (leftover if posts_as_app else unhanded).append(jobs)
+    said = []
+    if leftover:
+        said.append(
+            finding(
+                f"{LANES_ENV}: old `gate` steps are left over from before the lanes App posted "
+                f"`{LANES_CHECK}`, in jobs {', '.join(leftover)}. They do no harm, and nothing waits on them "
+                f"once the ruleset takes `{LANES_CHECK}` from the App.",
+                f"merge a pull request that removes the {LANES_ACTION} step without `app-id` from "
+                f"each, and the whole job where it does nothing else, once this command has made "
+                f"the ruleset take `{LANES_CHECK}` from the App. Running this again won't remove them.",
+                "no, they stay until removed.",
+            )
+        )
+    if unhanded:
+        said.append(
+            finding(
+                f"{LANES_ENV}: these CI jobs post `{LANES_CHECK}` without the lanes App's credentials, "
+                f"so it is an ordinary check, not the App's: {', '.join(unhanded)}.",
+                f"merge a pull request that gives those jobs `environment: {LANES_ENV}` and their "
+                f"{LANES_ACTION} step `app-id` and `app-private-key` (mikelward/lanes's README, "
+                f"\"Trusted publishing\"), then run `repo setup` again.",
+            )
+        )
+    # One finding: `binding_safe` and the exit status are about the whole.
+    return "\n".join(said) if said else None
+
+
+def classify_only_finding(names):
+    """What setup and audit both say of workflows handing the App's
+    credentials only to steps that post nothing."""
+    return finding(
+        f"{LANES_ENV}: {workflow_labels(names)} gives the lanes App's credentials only to steps that "
+        f"post no status (`classify`, or a `mode` {LANES_ACTION} doesn't know), so the required "
+        f"`{LANES_CHECK}` is an ordinary check, not the App's.",
+        f"merge a pull request that gives the `init` and `gate` steps `app-id` and "
+        f"`app-private-key` too (mikelward/lanes's README, \"Trusted publishing\"), then run "
+        f"`repo setup` again.",
     )
 
 

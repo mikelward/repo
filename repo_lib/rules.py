@@ -49,7 +49,7 @@ import sys
 import urllib.parse
 
 from repo_lib import apps, credentials, gh
-from repo_lib.common import error, error_lines, info, warn
+from repo_lib.common import error, error_lines, finding, info, warn
 
 DEFAULT_RULESET_NAME = "main"
 # Names this tool used before DEFAULT_RULESET_NAME settled. A repository
@@ -1581,10 +1581,12 @@ def ambient_binding_lines(contexts):
     caller, which is the only place that knows whether the binding write
     lands (see _ambient_bindings)."""
     return [
-        f"HEADS UP: '{context}' is required from App {ACTIONS_APP_ID} (GitHub Actions), "
-        "which every workflow in this repository posts its check runs as -- so it reads as an "
-        "App binding while excluding nobody who could already produce the check. "
-        + _ambient_remedy(context)
+        finding(
+            f"HEADS UP: '{context}' is required from App {ACTIONS_APP_ID} (GitHub Actions), and "
+            "any workflow in this repository can post a check as that App, so requiring it adds "
+            "no protection.",
+            **_ambient_remedy(context),
+        )
         for context in contexts
     ]
 
@@ -1598,15 +1600,22 @@ def _ambient_remedy(context):
     to edit each ruleset by hand is the per-repository tailoring SPEC rules
     out (maintainer, 2026-12-02)."""
     if context == "lanes":
-        return (
-            "Once a workflow on the default branch publishes it as the lanes App and the App "
-            "has posted it, run this again with the App's credentials: it re-binds the check "
-            "to the App."
-        )
-    return (
-        f"A run once '{LANES_CHECK}' is required here drops it, as '{LANES_CHECK}' gates the "
-        "build; to keep it, bind it to the App that should publish it."
-    )
+        return {
+            "temporary": "until the lanes App has posted `lanes` and `repo setup` has run after that.",
+            "fix": (
+                "if ci.yml on the default branch already posts `lanes` as the App, run `repo "
+                "setup` again after the next pull request's CI finishes, with the App's "
+                "credentials. If it doesn't, merge a pull request that makes it "
+                "(mikelward/lanes's README, \"Trusted publishing\") first."
+            ),
+        }
+    return {
+        "temporary": f"until '{LANES_CHECK}' is required here; the next `repo setup` then drops this check.",
+        "fix": (
+            f"nothing, if '{LANES_CHECK}' covers it. To keep it, edit the ruleset to take it from "
+            "the App that should post it."
+        ),
+    }
 
 
 def _create_body(ruleset_name, checks, deferred=()):

@@ -99,7 +99,7 @@ import re
 import urllib.parse
 
 from repo_lib import apps, credentials, event_policy, gh, rules, tag_rules
-from repo_lib.common import error, error_lines
+from repo_lib.common import error, error_lines, indented
 
 # Same shape as setup_cmd.py's/secrets_cmd.py's own OWNER_REPO_RE -- kept
 # as its own module-level copy rather than imported, matching this
@@ -1224,14 +1224,7 @@ def audit_secrets(repo, ok, fix):
             # publishes a status" with a copy that cannot (Codex,
             # mikelward/repo#36). A branch-only adoption is the [CHECK]
             # above instead.
-            fix(
-                f"{label}: {credentials.workflow_labels(sorted(trusted))} hands {action} the App "
-                f"credential only to steps that publish no status -- `classify`, or a `mode` the "
-                f"action refuses to start on -- so the required "
-                f"`{label}` status is still the ambient check-run a pull request's own workflow "
-                f"produces -- hand the pair to the `init` and gate steps too (mikelward/lanes's "
-                f"README, \"Trusted publishing\")"
-            )
+            fix(credentials.classify_only_finding(sorted(trusted)))
         ambient_gate = credentials.lanes_ambient_gate(credentials.on_default_branch(texts))
         if trusted and ambient_gate:
             # `gate` handed neither input is the one publishing mode that
@@ -1239,12 +1232,7 @@ def audit_secrets(repo, ok, fix):
             # holds the pair and whose `gate` step does not reads as
             # publishing while the required verdict is still ambient
             # (Codex, mikelward/repo#36).
-            fix(
-                f"{label}: {credentials.workflow_labels(ambient_gate)} runs {action} in `gate` mode "
-                f"with no App credential, so the required `{label}` status it posts is the ambient "
-                f"check-run a pull request's own workflow produces -- hand that step the pair too "
-                f"(mikelward/lanes's README, \"Trusted publishing\")"
-            )
+            fix(credentials.ambient_gate_finding(credentials.on_default_branch(texts)))
         if credentials.lanes_usable(env_secrets):
             if not as_repository and declares and trusted and not foreign and not ambient_gate:
                 ok(f"{label}: the App credential lives in the '{label}' environment")
@@ -1351,7 +1339,8 @@ def run(args):
         # been run would make the exit status say nothing else. TODO.md
         # records promoting these to [GAP] once the fleet has been through
         # it.
-        print(f"  [FIX] {message}")
+        for line in indented("  [FIX] ", message):
+            print(line)
 
     def note(message):
         # Neither ok nor a gap: something a human has to look at that no

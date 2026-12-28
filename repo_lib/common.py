@@ -12,6 +12,7 @@ which buried the one word that said whether a line was a problem.
 """
 
 import os
+import re
 import sys
 
 
@@ -29,21 +30,75 @@ def info(message):
     print(message, file=sys.stderr)
 
 
+# What a finding's "Temporary:" line says when nothing but a change will
+# clear it.
+STAYS = "no, it stays until fixed."
+
+
+def finding(what, fix, temporary=STAYS):
+    """A problem as the three things its reader needs: what is wrong,
+    whether it clears without them, and what fixes it. Every message about a
+    repository's state is built here, so none can leave one out."""
+    return f"{what}\n  Temporary: {temporary}\n  To fix: {fix}"
+
+
+def indented(prefix, text):
+    """`text` as plan lines under `prefix`, its later lines aligned with the
+    first."""
+    pad = prefix[: len(prefix) - len(prefix.lstrip())]
+    first, *rest = text.splitlines()
+    return [prefix + first, *(pad + line for line in rest)]
+
+
+_SERVER_ERROR = re.compile(r"\bHTTP 5\d\d\b")
+
+
+def is_server_error(text):
+    """Whether gh's `text` reports a fault at GitHub's end."""
+    return bool(_SERVER_ERROR.search(text or ""))
+
+
+def failure_advice(text):
+    """Whether the failed GitHub call `text` describes clears by itself, and
+    what fixes it, or None where the text doesn't tell."""
+    low = (text or "").lower()
+    if "rate limit" in low:
+        return "Temporary: yes, GitHub's request limit. Run the same command again in an hour."
+    if is_server_error(text):
+        return "Temporary: yes, a fault at GitHub's end. Run the same command again."
+    if any(s in low for s in ("error connecting to", "timeout", "timed out", "connection re", "no such host")):
+        return "Temporary: probably, the connection to GitHub failed. Run the same command again."
+    if "http 401" in low:
+        return "Temporary: no. Run `gh auth login`, then run the same command again."
+    if "http 403" in low:
+        return (
+            "Temporary: no, GitHub refused it. Check that the account and token gh uses may do this "
+            "(`gh auth status` shows both), then run the same command again."
+        )
+    return None
+
+
+def _relay(text):
+    for line in (text or "").splitlines():
+        print(f"  {line}", file=sys.stderr)
+    advice = failure_advice(text)
+    if advice:
+        print(f"  {advice}", file=sys.stderr)
+
+
 def warn_lines(headline, text):
     """warn() + the same indented relay error_lines gives an error: for a
     failure the run carries on past, whose own wording still matters."""
     warn(headline)
-    for line in (text or "").splitlines():
-        print(f"  {line}", file=sys.stderr)
+    _relay(text)
 
 
 def error_lines(headline, text):
     """`headline` as an error, then each line of `text` indented under it --
     for relaying a gh error message without losing its own line breaks. Only
-    the headline carries the level prefix."""
+    the headline carries the level prefix. Ends with `failure_advice`."""
     error(headline)
-    for line in (text or "").splitlines():
-        print(f"  {line}", file=sys.stderr)
+    _relay(text)
 
 
 def default_log_path(command, repo, now):

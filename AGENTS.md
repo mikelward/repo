@@ -1,7 +1,7 @@
 ---
 trigger: always_on
 alwaysApply: true
-last_modified: 2026-12-22
+last_modified: 2026-12-28
 ---
 
 # repo
@@ -136,6 +136,9 @@ Shared by every mikelward repo and the user-level agent config; canonical in mik
 - **Layout**. `./repo` dispatches to one `repo_lib/*_cmd.py` module per subcommand.
 - **Style**. Real data structures, not shell idioms; match the old scripts' behavior
   unless there's a reason not to.
+- **Messages**. Every error or warning says in plain words what's wrong, whether it clears
+  by itself, and what fixes it, with the command. Build one about a repository's state with
+  `common.finding`; `error_lines` adds this to a failed GitHub call (maintainer, 2026-12-28).
 - **Tests**. `make test` (`unittest`). Mock `subprocess.run` only in `test_gh.py`; other
   tests mock `repo_lib.gh`.
 - **Privacy**. Other people's repo names, tokens and secret values never appear in

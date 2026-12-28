@@ -2636,7 +2636,7 @@ class LanesCredentialAuditTest(unittest.TestCase):
                 fake.env_policies = {"lanes": ["main"]}
                 code, out, err = _run(fake, [REPO])
                 self.assertEqual(code, 0, err)
-                self.assertIn("only to steps that publish no status", out)
+                self.assertIn("only to steps that post no status", out)
 
     def test_an_uncredentialed_gate_beside_a_credentialed_init_is_a_finding(self):
         # `init` holds the pair, so something publishes as the App and the
@@ -2656,12 +2656,12 @@ class LanesCredentialAuditTest(unittest.TestCase):
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)
         self.assertIn(
-            "runs mikelward/lanes in `gate` mode with no App credential, so the required `lanes` "
-            "status it posts is the ambient check-run",
+            "  [FIX] lanes: these CI jobs post `lanes` without the lanes App's credentials, so it is an "
+            "ordinary check, not the App's: `gate` in ci.\n    Temporary: no, ",
             out,
         )
         # Not the classify-only finding, and not healthy either.
-        self.assertNotIn("only to steps that publish no status", out)
+        self.assertNotIn("only to steps that post no status", out)
         self.assertNotIn("[ok] lanes: the App credential", out)
         self.assertNotIn("deletes it", out)
 
@@ -2696,7 +2696,7 @@ class LanesCredentialAuditTest(unittest.TestCase):
         fake.env_policies = {"lanes": ["main"]}
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)
-        self.assertNotIn("only to steps that publish no status", out)
+        self.assertNotIn("only to steps that post no status", out)
         self.assertIn("[ok] lanes: the App credential lives in the 'lanes' environment", out)
 
     def test_a_branch_copy_running_init_does_not_answer_for_the_default_branch(self):
@@ -2712,8 +2712,7 @@ class LanesCredentialAuditTest(unittest.TestCase):
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)
         self.assertIn(
-            "[FIX] lanes: ci hands mikelward/lanes the App credential only to steps that publish no "
-            "status -- `classify`, or a `mode` the action refuses to start on --",
+            "[FIX] lanes: ci gives the lanes App's credentials only to steps that post no status",
             out,
         )
 
@@ -2732,7 +2731,7 @@ class LanesCredentialAuditTest(unittest.TestCase):
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)
         self.assertIn("[CHECK] lanes: no workflow on the default branch publishes", out)
-        self.assertNotIn("only to steps that publish no status", out)
+        self.assertNotIn("only to steps that post no status", out)
 
     def test_half_the_pair_handed_to_the_action_is_a_fix(self):
         fake = self._publisher(self.PUBLISHER.replace("          app-private-key: ${{ secrets.LANES_APP_PRIVATE_KEY }}\n", ""))
@@ -2760,10 +2759,7 @@ class LanesCredentialAuditTest(unittest.TestCase):
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)
         self.assertIn(
-            "[FIX] lanes: ci hands mikelward/lanes the App credential only to steps that publish no "
-            "status -- `classify`, or a `mode` the action refuses to start on -- so the required "
-            "`lanes` status is still the ambient check-run a pull request's own workflow produces "
-            "-- hand the pair to the `init` and gate steps too",
+            "[FIX] lanes: ci gives the lanes App's credentials only to steps that post no status",
             out,
         )
         # Still [ok] on placement: the pair is where it belongs.
