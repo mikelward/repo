@@ -32,6 +32,28 @@ publishes as the App at all (nothing reads it, and nothing binds `lanes`
 until one does), and is otherwise written so the binding and the pair can
 never name different Apps.
 
+One pass over the fleet can need more than GitHub's hourly allowance of
+requests. So before a run reads anything it checks what is left, and with
+fewer than 500 says how long it is waiting and carries on after the reset,
+rather than failing that repository and every one behind it. It never waits
+partway through, where the pause would leave its checks stale: a limit that
+runs out there is reported, and the next pass finishes the work.
+
+The dependency batches share one credential, the update App's
+`UPDATE_APP_ID` and `UPDATE_APP_PRIVATE_KEY`, in an `update` environment:
+they all open pull requests as the same App, so an operator supplies it once
+and never per language. The hubs move to it one at a time, each only once
+every repository calling it holds the pair (`SHARED_HUBS`). Until a hub
+moves, the run also fills that hub's own `<HUB>_APP_ID` and
+`<HUB>_APP_PRIVATE_KEY` from the shared pair, unless a value for one of its
+own names is supplied or the environment holds half of that pair (half of
+one App's pair is never completed from another's; `--rotate` replaces both
+halves). Once it has moved, its own names are deleted, except where a
+workflow in the repository reads one directly: that is reported.
+
+A credential whose reusable workflow nothing calls is deleted as unused,
+unless a workflow in the repository reads it directly: then it is left as is.
+
 A batch hub's PAT is superseded once that hub's App pair is held: the hubs
 try the App first, so the PAT would only wait to expire. The run deletes
 it wherever it sits, and a supplied one is not written. The PAT is
@@ -279,7 +301,14 @@ setup`, always on unless a flag opts the repository out:
   excluding one of the three files, is a person's decision, held and
   reported. Always on: it gates nothing and lands on the first run.
 - **Fleet credentials in their environments**, each restricted to the
-  default branch, with no repository-level copy left behind.
+  default branch, with no repository-level copy left behind. An environment
+  whose caller runs on a pull request, a merge queue or another workflow's
+  call stays open, since the restriction would refuse that run, and is
+  reported as not fixed. A repository
+  whose workflows call mikelward/ci-screenshots needs three: the Cloudflare
+  R2 upload token, account ID and public URL. The workflow reads all three
+  or shows no images, so they are placed together or not at all, and a
+  repository that calls it without them is reported as not fixed.
 - **Auto-merge** and **delete branch on merge** enabled.
 - **Opening a pull request restricted to collaborators.** `all` lets
   anyone with a fork open one, and its head is then a ref the fleet's
@@ -303,6 +332,14 @@ setup`, always on unless a flag opts the repository out:
   A `404` on `GET /repos/{owner}/{repo}/subscription` is the end state; any
   other read failure (such as a token lacking the `notifications` scope)
   fails this step alone.
+- **Dependabot security updates off.** The weekly batches (gradle-update,
+  npm-update, rust-update, go-update) are the one source of dependency pull requests
+  (maintainer, 2026-12-28), so Dependabot opens none of its own
+  (`DELETE /repos/{owner}/{repo}/automated-security-fixes`). Its
+  vulnerability alerts are a separate setting this tool leaves alone. A
+  `404` on the matching `GET` means Dependabot isn't enabled, which is the
+  end state too; any other read failure fails this step alone. Pull
+  requests Dependabot already opened stay open for a person to close.
 - **Actions artifact and log retention set to 2 days.**
   (`GET`/`PUT /repos/{owner}/{repo}/actions/permissions/artifact-and-log-retention`
   with `{"days": 2}`). GitHub's 90-day default quietly accumulates billed
@@ -327,7 +364,10 @@ one run each, and every rung is a state the repository can sit in safely:
    nothing can push to is the one wedge no rerun undoes. The fleet
    credentials are then read again, so they are placed against the
    workflows that push added rather than held as changed since the plan;
-   a move the fresh read would make differently is still held.
+   a move the fresh read would make differently is still held. The
+   scaffold's own `ci.yml` publishes as the lanes App, so the App's pair
+   goes in on this run and `lanes` is bound to the App on a later one.
+   The pair is held if `lanes` is already required from another App.
 1. The scaffold's missing (or outdated) files go in as a pull request.
    The ruleset is written in the same run with everything that is safe
    now: pull-request protection, linear history, force-push protection,
@@ -405,9 +445,13 @@ pull request itself adds has a successful Actions run from its head
 from anywhere; one whose newest run completed without success is held
 for a person, since waiting changes nothing), the pull request is not a
 draft and GitHub reports it
-mergeable -- a pull request nothing runs on at all, a gap of only
+mergeable. A head whose check results GitHub has deleted (it has no check
+runs and is more than 2 days old, the retention this tool sets) while a
+required check, or a run of a workflow it adds, is missing, is stale like
+any other: nothing would ever report on it again, and a fresh pull request
+gets fresh runs. A pull request nothing runs on at all, a gap of only
 `AGENTS.md` on a repository whose own workflows skip that diff, merges on
-GitHub's word alone rather than waiting forever -- and it merges by API with
+GitHub's word alone rather than waiting forever. It merges by API with
 the head sha it read, so a head that moved is a refusal, not a merge --
 and delete-branch-on-merge is turned on before the merge where it is
 off, so GitHub deletes the merged branch as part of the merge itself: the

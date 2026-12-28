@@ -86,10 +86,10 @@ materialized only for the run. Three ways, cheapest first:
 
   ```yaml
   credentials:
-    NPM_UPDATE_PAT:
-      command: [op, read, "op://vault/npm/pat"]
-    GRADLE_UPDATE_PAT:
-      command: [pass, show, fleet/gradle]
+    UPDATE_APP_ID:
+      command: [op, read, "op://vault/update-app/id"]
+    UPDATE_APP_PRIVATE_KEY:
+      command: [pass, show, fleet/update-app-key]
   ```
 
   `repo setup` runs the argv (a list, exec'd directly -- no shell to quote or
@@ -99,12 +99,15 @@ materialized only for the run. Three ways, cheapest first:
   empty output -- stops the run with the command's own error, before it
   touches a repository.
 
+  A value that is no secret, like the screenshots' public URL, can sit in the
+  config itself: `command: [echo, "https://pub-example.r2.dev"]`.
+
 - **Process substitution (no config, nothing on disk).** On the command line,
   hand `--credential` a process-substitution path -- the value streams through
   a pipe, never a file:
 
   ```sh
-  ./repo setup --credential NPM_UPDATE_PAT=<(op read op://vault/npm/pat) ... "$repo"
+  ./repo setup --credential UPDATE_APP_PRIVATE_KEY=<(op read op://vault/update-app/key) ... "$repo"
   ```
 
   `repo setup` reads each path exactly once, which is what process
@@ -124,9 +127,9 @@ materialized only for the run. Three ways, cheapest first:
   umask 077                                   # 0600 temp files
   tmp=$(mktemp -d) || exit                    # abort if the temp dir can't be made
   trap 'rm -rf "$tmp"' EXIT
-  op read op://vault/npm/pat > "$tmp/npm" || exit   # a failed fetch aborts before the loop
+  op read op://vault/update-app/key > "$tmp/key" || exit   # a failed fetch aborts before the loop
   for repo in $(cat ~/repos); do
-    ./repo setup --credential NPM_UPDATE_PAT="$tmp/npm" ... "$repo"
+    ./repo setup --credential UPDATE_APP_PRIVATE_KEY="$tmp/key" ... "$repo"
   done
   ```
 
@@ -334,7 +337,9 @@ converge on the same result -- behind one combined plan and a single
 confirmation for the whole repository -- with `--force` meaning only
 "apply without asking"; it waives no guard. By default it prints only what it
 actually changed, so `repo list | xargs -n1 repo setup --force` stays
-quiet across an already-in-shape fleet; `-v`/`--verbose` shows the full
+quiet across an already-in-shape fleet; when GitHub's hourly request limit
+is nearly used up, it says so and waits for the reset (up to an hour) before
+starting the next repository; `-v`/`--verbose` shows the full
 plan (what a repository already has, not just what moved) and a
 progress line per step, for a closer look at one repository or a run
 you're debugging. Converging a repository that was missing scaffold
@@ -357,11 +362,15 @@ anything. It also checks that the scaffold's `ci.yml` and `zizmor.yml` still
 run on pushes to the default branch: `repo setup` writes the branch's name
 into their push filters and never rewrites them, so a default branch that
 changes afterward leaves both running on no merge at all. It also audits where secrets live. The fleet's shared credentials -- the
-weekly dependency batches' `<HUB>_PAT` (or `<HUB>_APP_ID` +
-`<HUB>_APP_PRIVATE_KEY` pair, for mikelward/npm-update, gradle-update,
-rust-update and dwl-update, which merges upstream dwl into its fork) and mikelward/ci-commit-artifact's `CI_COMMIT_ARTIFACT_TOKEN`
--- each belong in an environment named after the reusable workflow that
-reads them, because a secret passed to a reusable workflow, or inherited
+dependency batches' `UPDATE_APP_ID` + `UPDATE_APP_PRIVATE_KEY` pair, in the
+`update` environment (a hub that has not moved to it yet, which is
+mikelward/npm-update, gradle-update, rust-update and dwl-update, reads its own
+`<HUB>_APP_ID` + `<HUB>_APP_PRIVATE_KEY`, or `<HUB>_PAT`, from one named after
+it, and `repo setup` fills those from the shared pair), and mikelward/ci-commit-artifact's `CI_COMMIT_ARTIFACT_TOKEN`,
+and mikelward/ci-screenshots's `SCREENSHOT_DIFF_R2_TOKEN`,
+`SCREENSHOT_DIFF_R2_ACCOUNT_ID` and `SCREENSHOT_DIFF_R2_PUBLIC_URL`
+-- each belong in an environment, the last two named after the reusable
+workflow that reads them, because a secret passed to a reusable workflow, or inherited
 by one, reaches every job in it, a batch's untrusted update job included.
 A reusable workflow's callers are whichever workflows call it from a job,
 whatever they are named and on whichever branch (a workflow that differs
@@ -371,7 +380,7 @@ that passes its secrets by name (an environment credential never reaches
 it), a consumer whose environment holds none, a workflow that mentions the
 reusable workflow in a shape the audit cannot read as a caller ("cannot
 tell"), and a credential left behind by a workflow nothing here calls --
-for the batches and the commit-back workflow alike -- are each reported as
+for the batches, the commit-back and the screenshot workflow alike -- are each reported as
 `[FIX]` -- a finding `repo setup` closes, named with the command -- and
 every other repository-level secret is listed by name for review. The lanes
 App pair (`LANES_APP_ID` + `LANES_APP_PRIVATE_KEY`, which mikelward/lanes's
@@ -398,7 +407,9 @@ nor `collaborators_only` is a `[GAP]` rather than a pass -- an absent or
 unfamiliar one reads exactly like a repository that is already restricted, and
 no `repo setup` run resolves a value nobody understands, so unlike the `[FIX]`
 findings it fails the audit. A repository whose `v*` tags can be moved or
-deleted is a `[FIX]`: a pin on a release would build different code. A ruleset
+deleted is a `[FIX]`: a pin on a release would build different code. So is a
+repository where Dependabot opens its own security update pull requests, since
+the weekly batches update dependencies. A ruleset
 named `release tags` that is turned off, aimed at branches, or excludes every
 `v*` tag is a `[GAP]`, since that is a person's decision. A public
 repository whose Actions policies don't allow `pull_request_target` for
@@ -413,8 +424,9 @@ not fail the audit yet (see `TODO.md`): the layout is being rolled out through
 `repo setup` makes the move, enables auto-merge and delete-branch-on-merge
 on the repository where either is off, and restricts opening a pull request to
 collaborators where anyone may. That step fails rather than writes when
-GitHub reports a policy it does not recognize. It also keeps a tag ruleset,
-`release tags`, that stops anyone moving or deleting a tag matching `v*`
+GitHub reports a policy it does not recognize. It turns off Dependabot's
+security update pull requests, leaving vulnerability alerts as they are. It
+also keeps a tag ruleset, `release tags`, that stops anyone moving or deleting a tag matching `v*`
 (creating one stays open, as every release job does); an existing one keeps
 what it has and gains only what it lacks, and `--no-rules` skips it with the
 branch ruleset. It keeps an Actions policy, `pull_request_target`, in
@@ -423,7 +435,7 @@ every public repository, allowing every event for those three workflows
 gains what it lacks). Its fleet-credentials step is always on: for
 each batch the repository runs (by whichever workflows call it from a job,
 whatever they are named, on the default branch) and for the
-commit-back workflow (by a job calling it), a value passed as
+commit-back and screenshot workflows (by a job calling them), a value passed as
 `--credential NAME=PATH` is set in the environment the name belongs in, the
 repository-level copy is deleted once the environment holds a usable
 credential, and a copy for a workflow the repository does not use is deleted
@@ -447,10 +459,12 @@ places the pair even when no workflow publishes as the App yet -- provisioning
 ahead of the workflow migration. (A lanes pair present but *not* supplied on
 this run, with no publisher, is still deleted as unused, like any other
 credential nothing uses.) A publishing job that does not declare the
-environment holds the move back; once the pair is settled, an open `lanes`
-environment is restricted to the default branch (re-sending its wait timer and
-reviewers, which the API would otherwise reset), and a policy someone set to
-anything else is reported, never rewritten.
+environment holds the move back. Every fleet credential's environment, if open,
+is restricted to the default branch before the credential goes in (re-sending
+its wait timer and reviewers, which the API would otherwise reset), and a policy
+someone set to anything else is reported, never rewritten. The exception is a
+caller that runs on `pull_request`, a merge queue or `workflow_call`: a restricted
+environment would refuse it, so the environment stays as it is and the run says so.
 
 Once the default branch actually publishes the `lanes` status as the App --
 an `init`/`gate`/`attest` step holding the pair -- and the run is handed
@@ -492,7 +506,7 @@ When the App's key is supplied that coverage is read *as the App* (the
 repo-scoped installation endpoint over an App JWT), so the precondition holds
 on a gh-auth token; otherwise it reads `user/installations`.
 Across a fleet:
-`repo list | xargs -n1 repo setup --force --credential NPM_UPDATE_PAT=pat.txt --credential GRADLE_UPDATE_PAT=pat.txt --credential RUST_UPDATE_PAT=pat.txt --credential DWL_UPDATE_PAT=pat.txt --credential CI_COMMIT_ARTIFACT_TOKEN=token.txt --credential LANES_APP_ID=app-id.txt --credential LANES_APP_PRIVATE_KEY=app.pem`.
+`repo list | xargs -n1 repo setup --force --credential UPDATE_APP_ID=update-app-id.txt --credential UPDATE_APP_PRIVATE_KEY=update-app.pem --credential CI_COMMIT_ARTIFACT_TOKEN=token.txt --credential SCREENSHOT_DIFF_R2_TOKEN=r2-token.txt --credential SCREENSHOT_DIFF_R2_ACCOUNT_ID=r2-account.txt --credential SCREENSHOT_DIFF_R2_PUBLIC_URL=r2-url.txt --credential LANES_APP_ID=app-id.txt --credential LANES_APP_PRIVATE_KEY=app.pem`.
 `repo cleanup` deletes the branches a repository has finished with. It exists
 because this fleet used to leave GitHub's "automatically delete head branches"
 off with nothing else sweeping up -- mikelward/simmo reached 192 branches, 184

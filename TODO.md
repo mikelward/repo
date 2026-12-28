@@ -335,45 +335,6 @@
       hubs. Should the App ever take on work that is not an update, renaming
       an environment and moving two secrets is one `repo setup` run.
 
-- [ ] **Redo the environment restriction for the batch and commit-back
-      credentials.** mikelward/repo#37 generalized #36's lanes work to every
-      credential -- one planner (`settle_environment`), one reporter, plus
-      `MERGE_REF_EVENTS`/`merge_ref_callers` so a caller on `pull_request`,
-      `pull_request_review` or `pull_request_review_comment` holds the
-      restriction while `pull_request_target` still takes it. It was closed
-      unmerged on 2026-09-19: two weeks of other work had rewritten the
-      shared files, and the branch would have deleted ~17.8k lines relative
-      to `main`, so it is a rewrite rather than a rebase. None of
-      `settle_environment`, `MERGE_REF_EVENTS` or `merge_ref_callers` is on
-      `main`; the supporting pieces it rested on (`_branch_policy_patterns`,
-      `lanes_called_workflows`, `_setup_stops`, `restrictable`) are.
-      Measured since, and worth carrying into the rewrite rather than
-      re-deriving: a deployment branch policy allowing only `main` refuses a
-      merge-ref run outright -- `Branch "refs/pull/61/merge" is not allowed
-      to deploy to probe due to environment protection rules`, the job
-      failing in a second with no step executed (run 34691527682, job
-      103547503489, 2026-09-12). So authorization is by the ref the run
-      reports, and a merge-ref run gets nothing rather than an empty secret.
-      Three findings from its last review are unfixed and go with it:
-      - `move.recheck()` re-reads the workflows and the secrets but not the
-        policy, so a blocked move -- the one path left with neither
-        `still_trusted` nor `shut` -- can still write the token and delete
-        the repository copy after an administrator narrows the policy
-        mid-run. This is the fourth finding in that mechanism, so the
-        rewrite should carry the policy into `recheck()` itself rather than
-        add a fifth per-path guard.
-      - The audit's caveat keys on the union of repository and environment
-        secrets, so an environment that is empty while a usable credential
-        sits at repository level emits no caveat -- and setup cannot read a
-        repository secret's value, so the advertised command still stops
-        first. Base it on `env_secrets` alone.
-      - A merge-ref caller whose environment carries a custom policy is told
-        the trigger change plus `repo setup` is sufficient, but setup will
-        not rewrite a policy someone else set, so the default branch stays
-        shut out. The custom-policy remediation needs naming too.
-      All three are recorded rather than verified: the code they point at is
-      not on `main`.
-
 ## The merge gate: only a collaborator's work merges unattended
 
 - [ ] **Arm auto-merge only for work a collaborator or a fleet bot wrote.**

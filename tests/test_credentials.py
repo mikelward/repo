@@ -609,8 +609,12 @@ class CallersTest(unittest.TestCase):
     def test_home_environment(self):
         self.assertEqual(credentials.home_environment("npm_update_pat"), "npm-update")
         self.assertEqual(credentials.home_environment("RUST_UPDATE_APP_PRIVATE_KEY"), "rust-update")
+        self.assertEqual(credentials.home_environment("GO_UPDATE_APP_ID"), "go-update")
         self.assertEqual(credentials.home_environment("DWL_UPDATE_PAT"), "dwl-update")
         self.assertEqual(credentials.home_environment("CI_COMMIT_ARTIFACT_TOKEN"), "ci-commit-artifact")
+        self.assertEqual(credentials.home_environment("screenshot_diff_r2_token"), "ci-screenshots")
+        self.assertEqual(credentials.home_environment("SCREENSHOT_DIFF_R2_ACCOUNT_ID"), "ci-screenshots")
+        self.assertEqual(credentials.home_environment("SCREENSHOT_DIFF_R2_PUBLIC_URL"), "ci-screenshots")
         self.assertIsNone(credentials.home_environment("RELEASE_KEYSTORE_BASE64"))
 
 
@@ -1350,6 +1354,28 @@ class BranchPolicyTest(unittest.TestCase):
     """The environment's own gate: which branches may reach the lanes
     credential. Only the trusted base branch may -- protected branches,
     or a custom policy naming exactly it."""
+
+    def test_the_callers_a_restricted_environment_refuses(self):
+        job = "\njobs:\n  a:\n    uses: mikelward/ci-screenshots/.github/workflows/x.yml@main\n"
+        for on, refused in (
+            ("on: pull_request_target", False),
+            ("on: [push, schedule]", False),
+            ("on:\n  workflow_dispatch:", False),
+            ("'on': pull_request", True),
+            ("on: [push, pull_request]", True),
+            ("on:\n  pull_request_review_comment:", True),
+            ("on:\n  merge_group:", True),
+            ("on:\n  workflow_call:", True),
+            ("on: 3", True),
+            ("name: no events", True),
+        ):
+            with self.subTest(on):
+                found = credentials.merge_ref_callers({"ci": on + job}, credentials.SCREENSHOTS_WORKFLOW)
+                self.assertEqual(found, ["ci"] if refused else [])
+        self.assertEqual(
+            credentials.merge_ref_callers({"ci": "on: pull_request\njobs: {}\n"}, credentials.SCREENSHOTS_WORKFLOW),
+            [],
+        )
 
     def test_what_setup_may_restrict(self):
         self.assertTrue(credentials.restrictable("open"))

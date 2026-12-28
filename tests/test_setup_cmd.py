@@ -1,4 +1,5 @@
 import base64
+import datetime
 import urllib.parse
 import hashlib
 import json
@@ -187,6 +188,11 @@ def _review_thread(login, body, n, resolved=False):
     }
 
 
+def _days_ago(days):
+    when = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 class FakeGh:
     """Models one repository's GitHub state for repo_lib.gh.run/try_run/
     run_with_input, closely enough to exercise repo_lib.rules, apps, and
@@ -199,6 +205,10 @@ class FakeGh:
 
     def __init__(self):
         self.calls = []
+        self.requests_left = 5000
+        # When every scaffold pull request's head was committed; None fails
+        # the read.
+        self.pull_head_date = _days_ago(0)
         # The pull_request_target Actions policy (repo_lib.event_policy).
         self.events = EventPolicyFake()
         # -- ruleset step state (unchanged) --
@@ -222,6 +232,10 @@ class FakeGh:
         self.fail_delete_branch_on_merge = False
         self.pull_request_creation_policy = "collaborators_only"
         self.fail_pull_request_creation_policy = False
+        self.dependabot = '{"enabled": false, "paused": false}'  # None is a 404
+        self.fail_dependabot = False
+        self.fail_delete_dependabot = False
+        self.dependabot_deletes = []
         self.watch_subscription = None  # None (404), "subscribed", "ignored", or raw string
         self.fail_watch_subscription = False
         self.fail_delete_watch_subscription = False
@@ -681,6 +695,10 @@ class FakeGh:
                 f"X-OAuth-Scopes: {', '.join(self.token_scopes)}\n" if self.token_scopes is not None else ""
             )
             return f"HTTP/2.0 200 OK\n{header}\n{{}}"
+        if args[1] == "rate_limit":
+            if self.auth_fails is not None:
+                raise gh.GhError(self.auth_fails)
+            return f"{self.requests_left} 0\n"
         if args[1] == "graphql":
             assert any(a.startswith("query=") and "reviewDecision" in a for a in args), args
             if self.review_state_fails:
@@ -783,6 +801,17 @@ class FakeGh:
                 return json.dumps({"name": "auto-assign-issues.yml"}) + "\n"
             raise gh.GhError("gh: HTTP 404: Not Found\n")
 
+        if endpoint.endswith("/automated-security-fixes") and endpoint.startswith("repos/"):
+            if method == "DELETE":
+                if self.fail_delete_dependabot:
+                    raise gh.GhError("gh: HTTP 403: forbidden\n")
+                self.dependabot_deletes.append(endpoint)
+                return ""
+            if self.fail_dependabot:
+                raise gh.GhError("gh: HTTP 500: boom\n")
+            if self.dependabot is None:
+                raise gh.GhError("gh: HTTP 404: Not Found\n")
+            return self.dependabot + "\n"
         if endpoint.endswith("/subscription") and endpoint.startswith("repos/"):
             if method == "DELETE":
                 if self.fail_delete_watch_subscription:
@@ -1295,6 +1324,10 @@ class FakeGh:
             return json.dumps({"object": {"sha": sha}})
 
         m = _SCAFFOLD_COMMIT_RE.match(endpoint)
+        if m and method is None and jq == ".committer.date":
+            if self.pull_head_date is None:
+                raise gh.GhError("gh: HTTP 500: Internal Server Error\n")
+            return self.pull_head_date + "\n"
         if m and method is None and jq is None:
             if self.bootstrap_commit_read_fails:
                 raise gh.GhError("gh: HTTP 500: Internal Server Error\n")
@@ -3953,16 +3986,16 @@ class CredentialPreflightTest(unittest.TestCase):
         code, _, err = _run(fake, ["--force", REPO])
         self.assertEqual(code, 2)
         self.assertIn("gh auth login", err)
-        # The preflight read itself, and nothing after it: no repository
-        # read, and above all no write.
-        self.assertEqual(fake.calls, [["api", "user", "--jq", ".login"]])
+        # The preflight reads themselves, and nothing after them: no
+        # repository read, and above all no write.
+        self.assertEqual([call[1] for call in fake.calls], ["rate_limit", "user"])
 
     def test_an_expired_token_is_a_refusal_too(self):
         fake = FakeGh()
         fake.auth_fails = "gh: HTTP 401: Bad credentials (https://api.github.com/user)\n"
         code, _, err = _run(fake, ["--force", REPO])
         self.assertEqual(code, 2)
-        self.assertEqual(fake.calls, [["api", "user", "--jq", ".login"]])
+        self.assertEqual([call[1] for call in fake.calls], ["rate_limit", "user"])
 
     def test_a_probe_failure_that_is_not_a_refusal_does_not_stop_the_run(self):
         # A 500 says nothing about the token (Codex, mikelward/repo#60).
@@ -3976,6 +4009,16 @@ class CredentialPreflightTest(unittest.TestCase):
         self.assertIn("could not check this gh token", err)
         self.assertIn("500", err)
         self.assertTrue(fake.patches, "the run went on to do its work")
+
+    def test_a_run_waits_for_the_hourly_limit_before_reading_the_repository(self):
+        fake = FakeGh()
+        fake.requests_left = 3
+        before = []
+        with patch("time.sleep", side_effect=lambda _seconds: before.extend(c[1] for c in fake.calls)):
+            code, _, err = _run(fake, ["--force", "--no-rules", "--no-bootstrap", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(before, ["rate_limit"])
+        self.assertIn("3 GitHub requests left this hour -- waiting", err)
 
     def test_working_credentials_cost_one_read(self):
         fake = FakeGh()
@@ -6290,6 +6333,60 @@ class LanesCredentialStepTest(unittest.TestCase):
             [("LANES_APP_ID", REPO, "lanes"), ("LANES_APP_PRIVATE_KEY", REPO, "lanes")],
         )
         self.assertEqual(fake.restricted, [("lanes", "main")])
+
+    def _scaffold_an_empty_repository(self, fake, *args):
+        """A run on an empty repository whose bootstrap push adds the
+        scaffold's own ci.yml, handed the App pair and `args`."""
+        fake.bootstrap_ref_missing = True
+        fake.workflow_files = []
+        fake.workflows_after_bootstrap = {
+            "ci.yml": scaffold._CI_YML.format(default_branch='"main"', default_branch_name="main"),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            app_id = _secret_file(tmp, "id.txt", b"12345")
+            key = _secret_file(tmp, "key.pem", b"-----BEGIN RSA PRIVATE KEY-----")
+            return _run(
+                fake,
+                [
+                    "--force", *args,
+                    "--credential", f"LANES_APP_ID={app_id}",
+                    "--credential", f"LANES_APP_PRIVATE_KEY={key}",
+                    REPO,
+                ],
+            )
+
+    def test_the_real_scaffold_gets_its_pair_in_the_run_that_pushes_it(self):
+        # The scaffold's own ci.yml publishes as the App, so the replan
+        # finds a `lanes` binding the confirmed plan did not have. That is
+        # a later run's step, not a reason to hold the pair the operator
+        # agreed to place.
+        fake = FakeGh()
+        code, out, err = self._scaffold_an_empty_repository(fake, "--no-rules")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("changed since the plan was built", err)
+        self.assertEqual(
+            [w[:3] for w in fake.written_secrets],
+            [("LANES_APP_ID", REPO, "lanes"), ("LANES_APP_PRIVATE_KEY", REPO, "lanes")],
+        )
+        self.assertEqual(fake.restricted, [("lanes", "main")])
+
+    def test_the_pair_is_held_where_lanes_is_required_from_another_app(self):
+        # The pushed workflow now publishes with the pair, so placing it
+        # would leave `lanes` required from an App nothing publishes as.
+        fake = FakeGh()
+        fake.effective_rules = [
+            {
+                "type": "required_status_checks",
+                "ruleset_id": 77,
+                "parameters": {
+                    "required_status_checks": [{"context": "lanes", "integration_id": 999}]
+                },
+            }
+        ]
+        code, out, err = self._scaffold_an_empty_repository(fake, "--no-rules")
+        self.assertEqual(code, 1)
+        self.assertIn("LANES_APP_ID not set:", err)
+        self.assertEqual(fake.written_secrets, [])
 
     def test_a_move_the_replan_after_the_bootstrap_push_would_change_is_held(self):
         # The replan only re-anchors a move it would make identically. Here
@@ -9264,6 +9361,7 @@ class CredentialsStepTest(unittest.TestCase):
     rest of setup's does); a dry run prints it to stdout."""
 
     INHERITING = (
+        "on:\n  schedule:\n    - cron: '0 6 * * 3'\n  workflow_dispatch:\n"
         "jobs:\n"
         "  update:\n"
         "    uses: mikelward/gradle-update/.github/workflows/gradle-update.yml@main\n"
@@ -9279,6 +9377,7 @@ class CredentialsStepTest(unittest.TestCase):
     )
     RUST_INHERITING = INHERITING.replace("gradle-update", "rust-update")
     SYNC_INHERITING = (
+        "on:\n  push:\n    branches: [main]\n  pull_request_target:\n"
         "jobs:\n"
         "  build:\n"
         "    steps:\n"
@@ -9579,6 +9678,7 @@ class CredentialsStepTest(unittest.TestCase):
             path = _secret_file(tmp, "pat.txt", b"ghp_example")
             fake = self._consumer()
             fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_PAT"}}
+            fake.env_policies = {"gradle-update": ["main"]}
             fake.check_runs = {fake.default_head_sha: ["lanes", "codex", "zizmor"]}
             code, out, err = _run(
                 fake, ["--no-rules", "--credential", f"GRADLE_UPDATE_PAT={path}", REPO]
@@ -9636,7 +9736,7 @@ class CredentialsStepTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(
             "not fixed: gradle-update: environment 'gradle-update' holds no credential -- pass "
-            "--credential GRADLE_UPDATE_PAT=PATH to set one; GRADLE_UPDATE_PAT stays a "
+            "--credential UPDATE_APP_ID=PATH --credential UPDATE_APP_PRIVATE_KEY=PATH to set one; GRADLE_UPDATE_PAT stays a "
             "repository secret until then",
             err,
         )
@@ -9868,6 +9968,215 @@ class CredentialsStepTest(unittest.TestCase):
         )
         self.assertEqual(fake.deleted_secrets, [("CI_COMMIT_ARTIFACT_TOKEN", None)])
 
+    SHOTS_INHERITING = (
+        "on:\n  pull_request_target:\n"
+        "jobs:\n"
+        "  shots:\n"
+        "    uses: mikelward/ci-screenshots/.github/workflows/post-screenshot-diff.yml@main\n"
+        "    secrets: inherit\n"
+    )
+    R2 = {
+        "SCREENSHOT_DIFF_R2_TOKEN": b"example-token",
+        "SCREENSHOT_DIFF_R2_ACCOUNT_ID": b"example-account",
+        "SCREENSHOT_DIFF_R2_PUBLIC_URL": b"https://pub-example.r2.dev",
+    }
+
+    def _setup_shots(self, fake, names=None, extra=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = ["--force", "-v", "--no-rules", *extra]
+            for name in self.R2 if names is None else names:
+                args += ["--credential", f"{name}={_secret_file(tmp, name, self.R2[name])}"]
+            return _run(fake, [*args, REPO])
+
+    def _shots(self, text=SHOTS_INHERITING):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        fake.workflow_texts = {"ci.yml": text}
+        return fake
+
+    def test_the_screenshot_settings_are_set_where_the_workflow_is_called(self):
+        # The repository copy of the token goes; the environment is where
+        # only the publishing job reads it.
+        fake = self._shots()
+        fake.secret_names = {"SCREENSHOT_DIFF_R2_TOKEN"}
+        code, out, err = self._setup_shots(fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            fake.written_secrets,
+            [(name, REPO, "ci-screenshots", value) for name, value in self.R2.items()],
+        )
+        self.assertEqual(fake.deleted_secrets, [("SCREENSHOT_DIFF_R2_TOKEN", None)])
+        # A second pass finds them there and writes nothing.
+        fake.written_secrets.clear()
+        code, out, err = self._setup_shots(fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.written_secrets, [])
+
+    def test_every_called_workflows_environment_is_restricted_before_the_credential_goes_in(self):
+        for text, hub, name in (
+            (self.INHERITING, "gradle-update", "GRADLE_UPDATE_PAT"),
+            (self.SYNC_INHERITING, "ci-commit-artifact", "CI_COMMIT_ARTIFACT_TOKEN"),
+        ):
+            with self.subTest(hub), tempfile.TemporaryDirectory() as tmp:
+                path = _secret_file(tmp, "token.txt", b"example")
+                fake = self._consumer(text, hub="caller")
+                fake.secret_names = {name}
+                code, out, err = _run(
+                    fake, ["--force", "--no-rules", "--credential", f"{name}={path}", REPO]
+                )
+                self.assertEqual(code, 0, err)
+                self.assertEqual(fake.env_policies[hub], ["main"])
+                restrict = next(
+                    i for i, c in enumerate(fake.calls)
+                    if c[1:3] == ["--method", "POST"] and "deployment-branch-policies" in c[3]
+                )
+                _put, write, delete = self._order(fake)
+                self.assertLess(restrict, write)
+                self.assertLess(write, delete)
+
+    def test_the_screenshot_environment_is_restricted(self):
+        fake = self._shots()
+        code, out, err = self._setup_shots(fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.env_policies["ci-screenshots"], ["main"])
+
+    def test_an_open_environment_already_holding_a_credential_is_restricted(self):
+        fake = self._consumer()
+        fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_PAT"}}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.env_policies["gradle-update"], ["main"])
+        # Once more finds it done.
+        fake.env_puts.clear()
+        code, out, err = _run(fake, ["--no-rules", REPO])
+        self.assertEqual((code, out + err), (0, ""))
+        self.assertEqual(fake.env_puts, [])
+
+    def test_a_failed_restriction_places_no_called_workflows_credential(self):
+        fake = self._shots()
+        fake.secret_names = {"SCREENSHOT_DIFF_R2_TOKEN"}
+        fake.restrict_fails = {"ci-screenshots"}
+        code, out, err = self._setup_shots(fake)
+        self.assertEqual(code, 1)
+        self.assertEqual(fake.written_secrets, [])
+        self.assertEqual(fake.deleted_secrets, [])
+
+    def test_a_policy_someone_set_holds_a_called_workflows_credential(self):
+        fake = self._consumer()
+        fake.secret_names = {"GRADLE_UPDATE_PAT"}
+        fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_PAT"}}
+        fake.env_policies = {"gradle-update": ["release/*"]}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("a policy someone set is not rewritten", err)
+        self.assertEqual(fake.env_policies["gradle-update"], ["release/*"])
+        self.assertEqual(fake.deleted_secrets, [])
+
+    def test_a_caller_the_restriction_would_refuse_keeps_the_environment_open(self):
+        # A run on any of these reports a ref that isn't the default
+        # branch, and the job is refused before a step runs.
+        for event in ("pull_request", "pull_request_review", "merge_group", "workflow_call"):
+            with self.subTest(event), tempfile.TemporaryDirectory() as tmp:
+                path = _secret_file(tmp, "token.txt", b"example")
+                text = self.SYNC_INHERITING.replace("pull_request_target", event)
+                fake = self._consumer(text, hub="caller")
+                fake.secret_names = {"CI_COMMIT_ARTIFACT_TOKEN"}
+                code, out, err = _run(
+                    fake,
+                    ["--force", "--no-rules", "--credential", f"CI_COMMIT_ARTIFACT_TOKEN={path}", REPO],
+                )
+                self.assertEqual(code, 1)
+                self.assertIn("environment 'ci-commit-artifact' not restricted to 'main' -- caller runs on", err)
+                # The credential still moves, as it reaches the caller there.
+                self.assertEqual([w[0] for w in fake.written_secrets], ["CI_COMMIT_ARTIFACT_TOKEN"])
+                self.assertEqual(fake.deleted_secrets, [("CI_COMMIT_ARTIFACT_TOKEN", None)])
+                self.assertIsNone(fake.env_policies.get("ci-commit-artifact"))
+
+    def test_a_restricted_environment_keeps_the_copy_a_refused_caller_reads(self):
+        fake = self._consumer(self.SYNC_INHERITING.replace("pull_request_target", "pull_request"), hub="caller")
+        fake.secret_names = {"CI_COMMIT_ARTIFACT_TOKEN"}
+        fake.env_secret_names = {"ci-commit-artifact": {"CI_COMMIT_ARTIFACT_TOKEN"}}
+        fake.env_policies = {"ci-commit-artifact": ["main"]}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("never reaches it", err)
+        self.assertEqual(fake.deleted_secrets, [])
+
+    def test_a_custom_policy_keeps_the_copy_a_refused_caller_reads(self):
+        fake = self._consumer(self.SYNC_INHERITING.replace("pull_request_target", "pull_request"), hub="caller")
+        fake.secret_names = {"CI_COMMIT_ARTIFACT_TOKEN"}
+        fake.env_secret_names = {"ci-commit-artifact": {"CI_COMMIT_ARTIFACT_TOKEN"}}
+        fake.env_policies = {"ci-commit-artifact": ["release/*"]}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("a policy someone set is not rewritten; CI_COMMIT_ARTIFACT_TOKEN stays as is", err)
+        self.assertEqual(fake.deleted_secrets, [])
+
+    def test_a_policy_changed_meanwhile_holds_a_refused_callers_move(self):
+        fake = self._consumer(self.SYNC_INHERITING.replace("pull_request_target", "pull_request"), hub="caller")
+        fake.secret_names = {"CI_COMMIT_ARTIFACT_TOKEN"}
+        fake.env_secret_names = {"ci-commit-artifact": {"CI_COMMIT_ARTIFACT_TOKEN"}}
+        fake.env_policies_after_read = {"ci-commit-artifact": (2, ["main"])}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("changed its branch policy since the plan was built", err)
+        self.assertEqual(fake.deleted_secrets, [])
+
+    def test_a_caller_moved_to_a_pull_request_meanwhile_is_not_shut_out(self):
+        fake = self._consumer()
+        fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_PAT"}}
+        fake.workflow_texts_after_recheck = {
+            "gradle-update.yml": self.INHERITING.replace("schedule:\n    - cron: '0 6 * * 3'", "pull_request:")
+        }
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIsNone(fake.env_policies.get("gradle-update"))
+
+    def test_one_screenshot_setting_is_rotated_without_the_others(self):
+        fake = self._shots()
+        fake.env_secret_names = {"ci-screenshots": set(self.R2)}
+        code, out, err = self._setup_shots(fake, ["SCREENSHOT_DIFF_R2_TOKEN"], ["--rotate"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            fake.written_secrets,
+            [("SCREENSHOT_DIFF_R2_TOKEN", REPO, "ci-screenshots", b"example-token")],
+        )
+
+    def test_the_screenshot_settings_are_not_set_where_nothing_uses_them(self):
+        fake = self._shots("jobs:\n  build:\n    steps:\n      - run: true\n")
+        code, out, err = self._setup_shots(fake)
+        self.assertEqual(code, 0, err)
+        for name in self.R2:
+            self.assertIn(
+                f"ci-screenshots: {name} not set -- no workflow here calls mikelward/ci-screenshots", err
+            )
+        self.assertEqual(fake.written_secrets, [])
+
+    def test_incomplete_screenshot_settings_name_what_is_missing_and_set_nothing(self):
+        fake = self._shots()
+        code, out, err = self._setup_shots(fake, ["SCREENSHOT_DIFF_R2_TOKEN"])
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "not fixed: ci-screenshots: environment 'ci-screenshots' holds no credential -- pass "
+            "--credential SCREENSHOT_DIFF_R2_ACCOUNT_ID=PATH --credential SCREENSHOT_DIFF_R2_PUBLIC_URL=PATH",
+            err,
+        )
+        self.assertEqual(fake.written_secrets, [])
+
+    def test_the_screenshot_settings_wait_for_a_caller_that_names_its_secrets(self):
+        fake = self._shots(
+            self.SHOTS_INHERITING.replace(
+                "    secrets: inherit\n",
+                "    secrets:\n      r2-token: ${{ secrets.SCREENSHOT_DIFF_R2_TOKEN }}\n",
+            )
+        )
+        fake.secret_names = {"SCREENSHOT_DIFF_R2_TOKEN"}
+        code, out, err = self._setup_shots(fake)
+        self.assertEqual(code, 1)
+        self.assertIn("not fixed: ci-screenshots: ci passes its secrets by name", err)
+        self.assertEqual(fake.written_secrets, [])
+        self.assertEqual(fake.deleted_secrets, [])
+
     def test_the_commit_back_token_stays_while_any_caller_names_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = _secret_file(tmp, "token.txt")
@@ -9943,6 +10252,174 @@ class CredentialsStepTest(unittest.TestCase):
             [("CI_COMMIT_ARTIFACT_TOKEN", None), ("CI_COMMIT_ARTIFACT_TOKEN", "ci-commit-artifact")],
         )
 
+    GO_INHERITING = INHERITING.replace("gradle-update", "go-update")
+    PAIR = {"UPDATE_APP_ID", "UPDATE_APP_PRIVATE_KEY"}
+
+    def _run_with_pair(self, fake, *args):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_id = _secret_file(tmp, "id.txt", b"123")
+            key = _secret_file(tmp, "app.pem", b"key")
+            return _run(
+                fake,
+                [
+                    "--force", "-v", "--no-rules", *args,
+                    "--credential", f"UPDATE_APP_ID={app_id}",
+                    "--credential", f"UPDATE_APP_PRIVATE_KEY={key}",
+                    REPO,
+                ],
+            )
+
+    def test_the_shared_pair_goes_in_the_update_environment(self):
+        fake = self._consumer(self.GO_INHERITING, hub="go-update")
+        code, out, err = self._run_with_pair(fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            fake.written_secrets,
+            [("UPDATE_APP_ID", REPO, "update", b"123"), ("UPDATE_APP_PRIVATE_KEY", REPO, "update", b"key")],
+        )
+
+    def test_the_shared_pair_also_fills_a_hubs_own_names(self):
+        # gradle-update still reads its own names, so one supplied pair has
+        # to serve both until it switches.
+        fake = self._consumer()
+        fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_PAT"}}
+        code, out, err = self._run_with_pair(fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            sorted((name, env, value) for name, _repo, env, value in fake.written_secrets),
+            [
+                ("GRADLE_UPDATE_APP_ID", "gradle-update", b"123"),
+                ("GRADLE_UPDATE_APP_PRIVATE_KEY", "gradle-update", b"key"),
+                ("UPDATE_APP_ID", "update", b"123"),
+                ("UPDATE_APP_PRIVATE_KEY", "update", b"key"),
+            ],
+        )
+        self.assertEqual(fake.deleted_secrets, [("GRADLE_UPDATE_PAT", "gradle-update")])
+
+    def test_a_hubs_own_supplied_value_wins_over_the_shared_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pat = _secret_file(tmp, "pat.txt", b"own")
+            fake = self._consumer()
+            code, out, err = self._run_with_pair(fake, "--credential", f"GRADLE_UPDATE_PAT={pat}")
+        self.assertEqual(code, 0, err)
+        self.assertIn(("GRADLE_UPDATE_PAT", REPO, "gradle-update", b"own"), fake.written_secrets)
+        self.assertNotIn("GRADLE_UPDATE_APP_ID", [name for name, *_ in fake.written_secrets])
+
+    def test_half_an_own_pair_is_not_completed_from_the_shared_one(self):
+        # The id may be another App's, which the shared key cannot sign for.
+        with tempfile.TemporaryDirectory() as tmp:
+            other = _secret_file(tmp, "other.txt", b"456")
+            fake = self._consumer()
+            code, out, err = self._run_with_pair(fake, "--credential", f"GRADLE_UPDATE_APP_ID={other}")
+        self.assertEqual(code, 1)
+        self.assertIn("gradle-update: GRADLE_UPDATE_APP_ID not set -- half a credential is not one", err)
+        self.assertNotIn("gradle-update", [env for _name, _repo, env, _value in fake.written_secrets])
+
+    def test_half_a_held_pair_is_not_completed_from_the_shared_one(self):
+        # Without --rotate the held half stays, so the other half would be
+        # another App's -- and the working PAT deleted for it.
+        for half in ("GRADLE_UPDATE_APP_ID", "GRADLE_UPDATE_APP_PRIVATE_KEY"):
+            with self.subTest(half=half):
+                fake = self._consumer()
+                fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_PAT", half}}
+                code, out, err = self._run_with_pair(fake)
+                self.assertEqual(code, 0, err)
+                self.assertEqual({env for _name, _repo, env, _value in fake.written_secrets}, {"update"})
+                self.assertEqual(fake.deleted_secrets, [])
+
+    def test_rotating_replaces_half_a_held_pair_with_the_whole_shared_one(self):
+        fake = self._consumer()
+        fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_PAT", "GRADLE_UPDATE_APP_ID"}}
+        code, out, err = self._run_with_pair(fake, "--rotate")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            sorted((name, value) for name, _repo, env, value in fake.written_secrets if env == "gradle-update"),
+            [("GRADLE_UPDATE_APP_ID", b"123"), ("GRADLE_UPDATE_APP_PRIVATE_KEY", b"key")],
+        )
+        self.assertEqual(fake.deleted_secrets, [("GRADLE_UPDATE_PAT", "gradle-update")])
+
+    def _direct_reader(self, prefix=""):
+        return (
+            "on: workflow_dispatch\njobs:\n  refresh:\n    environment: update\n    steps:\n"
+            f"      - run: true\n        env:\n          ID: ${{{{ secrets.{prefix}UPDATE_APP_ID }}}}\n"
+        )
+
+    def test_a_credential_a_workflow_reads_directly_is_kept(self):
+        for env, prefix in (("update", ""), ("gradle-update", "GRADLE_")):
+            with self.subTest(env=env):
+                fake = FakeGh()
+                fake.workflow_files = ["refresh.yml"]
+                fake.workflow_texts = {"refresh.yml": self._direct_reader(prefix)}
+                fake.env_secret_names = {env: {f"{prefix}UPDATE_APP_ID", f"{prefix}UPDATE_APP_PRIVATE_KEY"}}
+                code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+                self.assertEqual(code, 0, err)
+                self.assertEqual(fake.deleted_secrets, [])
+
+    def test_a_hubs_own_name_is_not_a_reader_of_the_shared_pair(self):
+        # GRADLE_UPDATE_APP_ID ends in UPDATE_APP_ID.
+        fake = FakeGh()
+        fake.workflow_files = ["refresh.yml"]
+        fake.workflow_texts = {"refresh.yml": self._direct_reader("GRADLE_")}
+        fake.env_secret_names = {"update": set(self.PAIR)}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual({name for name, _env in fake.deleted_secrets}, self.PAIR)
+
+    def test_a_direct_reader_appearing_while_the_plan_waited_keeps_the_pair(self):
+        fake = FakeGh()
+        fake.workflow_files = ["refresh.yml"]
+        fake.workflow_texts = {"refresh.yml": "jobs:\n  build:\n    steps:\n      - run: true\n"}
+        fake.workflow_texts_after_recheck = {"refresh.yml": self._direct_reader()}
+        fake.env_secret_names = {"update": set(self.PAIR)}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("refresh now reads one of them", err)
+        self.assertEqual(fake.deleted_secrets, [])
+
+    def test_the_shared_pair_is_not_set_where_no_batch_runs(self):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        code, out, err = self._run_with_pair(fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.written_secrets, [])
+        self.assertIn("update: UPDATE_APP_ID not set -- no workflow here calls mikelward/npm-update or", err)
+
+    def test_a_missing_shared_pair_is_not_fixed_only_where_a_batch_reads_it(self):
+        code, out, err = _run(
+            self._consumer(self.GO_INHERITING, hub="go-update"), ["--force", "--no-rules", REPO]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "not fixed: update: environment 'update' holds no credential -- pass --credential "
+            "UPDATE_APP_ID=PATH --credential UPDATE_APP_PRIVATE_KEY=PATH to set one",
+            err,
+        )
+        fake = self._consumer()
+        fake.env_secret_names = {"gradle-update": {"GRADLE_UPDATE_APP_ID", "GRADLE_UPDATE_APP_PRIVATE_KEY"}}
+        code, out, err = _run(fake, ["--force", "-v", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("'update'", err)
+
+    def test_a_switched_hubs_own_names_are_deleted(self):
+        fake = self._consumer(self.GO_INHERITING, hub="go-update")
+        fake.env_secret_names = {"update": self.PAIR, "go-update": {"GO_UPDATE_PAT"}}
+        code, out, err = _run(fake, ["--force", "-v", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.deleted_secrets, [("GO_UPDATE_PAT", "go-update")])
+
+    def test_a_switched_hubs_own_name_that_a_workflow_reads_is_kept(self):
+        fake = self._consumer(self.GO_INHERITING, hub="go-update")
+        fake.workflow_files.append("refresh.yml")
+        fake.workflow_texts["refresh.yml"] = (
+            "on: workflow_dispatch\njobs:\n  refresh:\n    environment: go-update\n    steps:\n"
+            "      - run: true\n        env:\n          ID: ${{ secrets.GO_UPDATE_APP_ID }}\n"
+        )
+        fake.env_secret_names = {"update": self.PAIR, "go-update": {"GO_UPDATE_APP_ID"}}
+        code, out, err = _run(fake, ["--force", "-v", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("reads the hub's own credential -- point it at UPDATE_APP_ID", err)
+        self.assertEqual(fake.deleted_secrets, [])
+
     def test_a_pat_beside_the_app_pair_is_deleted(self):
         # The hubs try the App first, so a PAT left beside the pair only
         # waits to expire.
@@ -10008,6 +10485,7 @@ class CredentialsStepTest(unittest.TestCase):
             fake = self._consumer(self.RUST_INHERITING, hub="rust-update")
             fake.secret_names = {"RUST_UPDATE_APP_PRIVATE_KEY"}
             fake.env_secret_names = {"rust-update": {"RUST_UPDATE_APP_ID"}}
+            fake.env_policies = {"rust-update": ["main"]}
             code, out, err = _run(
                 fake,
                 ["--force", "--no-rules", "--credential", f"RUST_UPDATE_APP_PRIVATE_KEY={path}", REPO],
@@ -10336,6 +10814,62 @@ class DeleteBranchOnMergeStepTest(unittest.TestCase):
         self.assertIn("failed on: delete-branch-on-merge", err)
         self.assertEqual(fake.patches, [])
         self.assertEqual(fake.written_secrets, [("TOKEN", REPO, "lanes", b"sekrit")])
+
+
+class DependabotStepTest(unittest.TestCase):
+    ON = '{"enabled": true, "paused": false}'
+
+    def _fake(self, **over):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        for name, value in over.items():
+            setattr(fake, name, value)
+        return fake
+
+    def test_off_or_not_enabled_needs_nothing(self):
+        for state in ('{"enabled": false, "paused": false}', None):
+            with self.subTest(state=state):
+                fake = self._fake(dependabot=state)
+                # No --force: an idle run asks for no confirmation.
+                code, _out, err = _run(fake, ["--no-rules", REPO])
+                self.assertEqual(code, 0, err)
+                self.assertEqual(fake.dependabot_deletes, [])
+
+    def test_on_is_turned_off_after_confirmation(self):
+        fake = self._fake(dependabot=self.ON)
+        code, out, err = _run(fake, ["--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("stdin is not a terminal", err)
+        self.assertEqual(fake.dependabot_deletes, [])
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.dependabot_deletes, [f"repos/{REPO}/automated-security-fixes"])
+        self.assertIn(f"{REPO}: turned off Dependabot security updates", out)
+
+    def test_a_dry_run_reports_without_changing(self):
+        fake = self._fake(dependabot=self.ON)
+        code, out, err = _run(fake, ["--dry-run", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertIn("  Dependabot security updates:\n    turn off", out)
+        self.assertEqual(fake.dependabot_deletes, [])
+
+    def test_a_failure_or_an_unknown_answer_fails_the_step(self):
+        for over, message in (
+            ({"fail_dependabot": True}, "could not read Dependabot security updates"),
+            ({"dependabot": "[]"}, "could not parse Dependabot security updates"),
+            ({"dependabot": "{}"}, "could not parse Dependabot security updates"),
+            (
+                {"dependabot": self.ON, "fail_delete_dependabot": True},
+                "could not turn off Dependabot security updates",
+            ),
+        ):
+            with self.subTest(over=over):
+                fake = self._fake(**over)
+                code, _out, err = _run(fake, ["--force", "--no-rules", REPO])
+                self.assertEqual(code, 1)
+                self.assertIn(message, err)
+                self.assertIn("failed on: dependabot", err)
+                self.assertEqual(fake.dependabot_deletes, [])
 
 
 class PullRequestCreationPolicyStepTest(unittest.TestCase):
@@ -13830,6 +14364,67 @@ class BootstrapStepTest(unittest.TestCase):
         self.assertIn("Re-run the workflow on the pull request", err)
         self.assertNotIn("waits:", err)
         self.assertEqual(fake.merged_pulls, [])
+
+    def _blocked_with_no_check_runs(self, committed):
+        """An update to a pinned file, so the pull request adds no workflow
+        of its own; `codex` is a status, which GitHub keeps."""
+        fake = FakeGh()
+        fake.bootstrap_existing_paths = set()
+        fake.bootstrap_open_pulls = self._OPEN_11
+        fake.statuses = {"prhead11": [("codex", "success")]}
+        fake.pull_head_date = committed
+        fake.pulls = {11: {"mergeable_state": "blocked"}}
+        fake.effective_rules = [
+            {
+                "type": "required_status_checks",
+                "parameters": {"required_status_checks": [{"context": "lanes"}]},
+            }
+        ]
+        return fake
+
+    def _without_own_workflows(self):
+        return patch.object(scaffold, "CHECK_PUBLISHERS", {})
+
+    def test_a_pull_request_whose_check_results_expired_is_replaced(self):
+        fake = self._blocked_with_no_check_runs(_days_ago(5))
+        with self._without_own_workflows():
+            code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.closed_pulls, [11])
+        self.assertEqual(len(fake.created_pulls), 1)
+        self.assertEqual(fake.merged_pulls, [])
+
+    def test_a_pull_request_adding_workflows_whose_results_expired_is_replaced(self):
+        fake = self._blocked_with_no_check_runs(_days_ago(5))
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.closed_pulls, [11])
+        self.assertEqual(len(fake.created_pulls), 1)
+
+    def test_a_recent_pull_request_with_no_check_results_is_not_replaced(self):
+        fake = self._blocked_with_no_check_runs(_days_ago(1))
+        with self._without_own_workflows():
+            code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("nothing is running there", err)
+        self.assertEqual(fake.closed_pulls, [])
+
+    def test_an_old_pull_request_with_other_results_is_not_replaced(self):
+        # Results are still there, so `lanes` is missing for another reason.
+        fake = self._blocked_with_no_check_runs(_days_ago(5))
+        fake.check_runs = {"prhead11": ["zizmor"]}
+        with self._without_own_workflows():
+            code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertEqual(fake.closed_pulls, [])
+
+    def test_a_commit_date_that_cannot_be_read_fails_the_step(self):
+        fake = self._blocked_with_no_check_runs(None)
+        with self._without_own_workflows():
+            code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("could not read when", err)
+        self.assertEqual(fake.closed_pulls, [])
 
     def test_a_blocked_pull_request_is_held_on_a_foreign_required_check_that_never_ran(self):
         # A check beyond the standard is required, kept as the floor, and

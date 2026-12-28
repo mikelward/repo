@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import time
 
-from repo_lib.common import error, error_lines, warn, warn_lines
+from repo_lib.common import error, error_lines, info, warn, warn_lines
 
 
 class GhError(Exception):
@@ -84,10 +84,49 @@ def require_auth():
 # limits-for-the-rest-api) call for different responses: the SECONDARY
 # (abuse-detection) limit is a short burst throttle GitHub's own guidance
 # says to wait out and retry, so that's retried here, bounded; the PRIMARY
-# limit's reset can be up to an hour away, so it's reported instead --
-# blocking a script that long with no explanation is worse than failing.
+# limit's reset can be up to an hour away, so a call that hits it reports it
+# instead; `repo setup` waits for it before it starts (wait_for_hourly_limit).
 _RATE_LIMIT_RETRY_ATTEMPTS = 5
 _RATE_LIMIT_RETRY_DELAY_SECONDS = 60  # GitHub's own floor for a secondary limit
+
+
+# What `wait_for_hourly_limit` keeps in hand: several times the requests one
+# repository's setup makes, so a run that starts can finish.
+_HOURLY_RESERVE = 500
+# GitHub's window is an hour. A longer wait can only be this machine's clock
+# disagreeing with GitHub's.
+_HOURLY_WAIT_MAX_SECONDS = 3600 + 60
+
+
+def wait_for_hourly_limit():
+    """Waits out GitHub's hourly (primary) limit when too little of it is
+    left for a whole run, so a fleet loop pauses rather than failing every
+    repository from there on.
+
+    Asked before a run reads anything, never inside one: a pause of up to
+    an hour between a check and the write resting on it would leave the
+    check stale. Reading the limit costs nothing against it."""
+    ok, out = try_run(["api", "rate_limit", "--jq", '.resources.core | "\\(.remaining) \\(.reset)"'])
+    if not ok:
+        # Refused credentials are require_auth's to report, next.
+        if not _is_auth_rejection(out):
+            warn_lines("could not read GitHub's hourly limit (continuing without waiting for it):", out)
+        return
+    try:
+        remaining, reset = (int(part) for part in out.split())
+    except ValueError:
+        warn_lines("could not read GitHub's hourly limit (continuing without waiting for it):", out)
+        return
+    if remaining >= _HOURLY_RESERVE:
+        return
+    # A few seconds past the reset, so the next request is in the new window.
+    delay = min(max(reset - int(time.time()), 0) + 5, _HOURLY_WAIT_MAX_SECONDS)
+    minutes = -(-delay // 60)
+    info(
+        f"{remaining} GitHub requests left this hour -- waiting {minutes} "
+        f"minute{'' if minutes == 1 else 's'} for more"
+    )
+    time.sleep(delay)
 
 
 def _is_secondary_rate_limit(stderr):

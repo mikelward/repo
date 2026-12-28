@@ -1,5 +1,7 @@
 import subprocess
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from unittest.mock import patch
 
 from repo_lib import gh
@@ -10,6 +12,50 @@ class FakeCompletedProcess:
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
+
+
+class HourlyLimitTest(unittest.TestCase):
+    NOW = 1_800_000_000
+
+    def _wait(self, proc):
+        """(seconds slept, or None; stderr)"""
+        err = StringIO()
+        with patch("subprocess.run", return_value=proc), patch("time.sleep") as sleep, patch(
+            "time.time", return_value=self.NOW
+        ), redirect_stderr(err):
+            gh.wait_for_hourly_limit()
+        return (sleep.call_args.args[0] if sleep.called else None), err.getvalue()
+
+    def _limit(self, remaining, reset_in):
+        return FakeCompletedProcess(0, stdout=f"{remaining} {self.NOW + reset_in}\n")
+
+    def test_enough_left_does_not_wait(self):
+        self.assertEqual(self._wait(self._limit(500, 1800)), (None, ""))
+
+    def test_too_few_left_waits_past_the_reset_and_says_how_long(self):
+        slept, err = self._wait(self._limit(499, 1800))
+        self.assertGreater(slept, 1800)
+        self.assertLess(slept, 1860)
+        self.assertEqual(err, "499 GitHub requests left this hour -- waiting 31 minutes for more\n")
+
+    def test_a_reset_already_past_waits_only_a_moment(self):
+        slept, err = self._wait(self._limit(0, -30))
+        self.assertLess(slept, 60)
+        self.assertIn("waiting 1 minute for more", err)
+
+    def test_a_clock_that_disagrees_never_waits_much_over_an_hour(self):
+        slept, _err = self._wait(self._limit(0, 86400))
+        self.assertLessEqual(slept, 3660)
+
+    def test_an_unreadable_limit_is_reported_and_does_not_wait(self):
+        for proc in (FakeCompletedProcess(1, stderr="gh: HTTP 502\n"), FakeCompletedProcess(0, stdout="null\n")):
+            with self.subTest(proc=proc):
+                slept, err = self._wait(proc)
+                self.assertIsNone(slept)
+                self.assertIn("could not read GitHub's hourly limit", err)
+
+    def test_refused_credentials_are_left_to_require_auth(self):
+        self.assertEqual(self._wait(FakeCompletedProcess(1, stderr="gh: Bad credentials (HTTP 401)\n")), (None, ""))
 
 
 class GhWrapperTest(unittest.TestCase):
