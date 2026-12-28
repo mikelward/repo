@@ -3194,6 +3194,76 @@ class SecretsAuditTest(unittest.TestCase):
         )
         self.assertNotIn("moves it into", out)
 
+    SHOTS = (
+        "jobs:\n  shots:\n"
+        "    uses: mikelward/ci-screenshots/.github/workflows/post-screenshot-diff.yml@main\n"
+        "    secrets: inherit\n"
+    )
+    R2 = ["SCREENSHOT_DIFF_R2_TOKEN", "SCREENSHOT_DIFF_R2_ACCOUNT_ID", "SCREENSHOT_DIFF_R2_PUBLIC_URL"]
+
+    def _shots(self, **state):
+        fake = FakeGh()
+        fake.workflow_files = ["ci.yml"]
+        fake.workflow_texts = {"ci.yml": self.SHOTS}
+        for name, value in state.items():
+            setattr(fake, name, value)
+        code, out, err = _run(fake, [REPO])
+        self.assertEqual(code, 0, err)
+        return out
+
+    def test_the_screenshot_settings_in_their_environment_are_ok(self):
+        out = self._shots(environments={"ci-screenshots": self.R2})
+        self.assertIn(
+            "[ok] ci-screenshots: the R2 credential lives in the 'ci-screenshots' environment", out
+        )
+        self.assertNotIn("[FIX] ci-screenshots", out)
+
+    def test_missing_screenshot_settings_are_named_with_the_command_that_sets_them(self):
+        out = self._shots(environments={"ci-screenshots": self.R2[:1]})
+        self.assertIn(
+            "[FIX] ci-screenshots: environment 'ci-screenshots' holds no "
+            "SCREENSHOT_DIFF_R2_ACCOUNT_ID, SCREENSHOT_DIFF_R2_PUBLIC_URL -- ",
+            out,
+        )
+        self.assertIn(
+            "`repo setup --credential SCREENSHOT_DIFF_R2_ACCOUNT_ID=PATH "
+            f"--credential SCREENSHOT_DIFF_R2_PUBLIC_URL=PATH {REPO}` sets what is missing",
+            out,
+        )
+        self.assertNotIn("[ok] ci-screenshots", out)
+
+    def test_moving_one_repository_level_screenshot_setting_names_all_the_environment_lacks(self):
+        # Setup places the three together or not at all, so a command naming
+        # only the one found would be refused.
+        out = self._shots(repo_secrets=self.R2[:1])
+        flags = " ".join(f"--credential {name}=PATH" for name in self.R2)
+        self.assertIn(
+            "[FIX] SCREENSHOT_DIFF_R2_TOKEN is a repository secret, which reaches every job of "
+            f"every workflow -- `repo setup {flags} {REPO}` moves it into the 'ci-screenshots' environment",
+            out,
+        )
+
+    def test_screenshot_settings_behind_a_naming_caller_are_not_ok(self):
+        naming = self.SHOTS.replace(
+            "secrets: inherit", "secrets:\n      r2-token: ${{ secrets.SCREENSHOT_DIFF_R2_TOKEN }}"
+        )
+        out = self._shots(
+            workflow_texts={"ci.yml": naming}, environments={"ci-screenshots": self.R2}
+        )
+        self.assertIn("[FIX] ci-screenshots: ci passes its secrets by name", out)
+        self.assertNotIn("[ok] ci-screenshots", out)
+
+    def test_screenshot_settings_nothing_uses_are_reported(self):
+        out = self._shots(
+            workflow_texts={"ci.yml": "jobs: {}\n"}, environments={"ci-screenshots": self.R2}
+        )
+        for name in self.R2:
+            self.assertIn(
+                f"[FIX] {name} in the 'ci-screenshots' environment, but no workflow here calls "
+                "mikelward/ci-screenshots",
+                out,
+            )
+
     def test_a_caller_on_another_branch_is_read_too(self):
         # A push to `feature` runs its workflows from `feature`; its caller
         # naming its secrets is the finding, and the hub is not stale.

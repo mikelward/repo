@@ -5,8 +5,9 @@ means.
 
 The weekly batches -- mikelward/npm-update, gradle-update and rust-update
 for dependencies, and dwl-update for merging upstream dwl into its fork --
-and the screenshot commit-back workflow,
-mikelward/ci-commit-artifact, are reusable workflows. A secret passed to
+the screenshot commit-back workflow, mikelward/ci-commit-artifact, and the
+screenshot comment workflow, mikelward/ci-screenshots, are reusable
+workflows. A secret passed to
 one by name reaches the runner of every job in it: for a batch, the
 untrusted update job that runs whatever the batch resolved, with sudo. So
 each reads its credential from an environment named after it, which only
@@ -47,6 +48,17 @@ COMMIT_ARTIFACT_TOKEN = "CI_COMMIT_ARTIFACT_TOKEN"
 COMMIT_ARTIFACT_ENV = "ci-commit-artifact"
 # The `uses:` prefix that identifies a caller of the commit-back workflow.
 COMMIT_ARTIFACT_WORKFLOW = "mikelward/ci-commit-artifact/"
+
+# What mikelward/ci-screenshots uploads a pull request's images to
+# Cloudflare R2 with. Only the token is sensitive; the account ID and the
+# bucket's public URL are secrets too so that one mechanism places, checks
+# and retires all three. The workflow shows no images without every one.
+SCREENSHOTS_TOKEN = "SCREENSHOT_DIFF_R2_TOKEN"
+SCREENSHOTS_ACCOUNT_ID = "SCREENSHOT_DIFF_R2_ACCOUNT_ID"
+SCREENSHOTS_PUBLIC_URL = "SCREENSHOT_DIFF_R2_PUBLIC_URL"
+SCREENSHOTS_CREDENTIALS = (SCREENSHOTS_TOKEN, SCREENSHOTS_ACCOUNT_ID, SCREENSHOTS_PUBLIC_URL)
+SCREENSHOTS_ENV = "ci-screenshots"
+SCREENSHOTS_WORKFLOW = "mikelward/ci-screenshots/"
 
 LANES_APP_ID = "LANES_APP_ID"
 LANES_APP_PRIVATE_KEY = "LANES_APP_PRIVATE_KEY"
@@ -176,6 +188,7 @@ def unread_mentions(texts, workflow_prefix):
 
 FLEET_CREDENTIALS = tuple(name for hub in BATCH_HUBS for name in batch_credentials(hub)) + (
     COMMIT_ARTIFACT_TOKEN,
+    *SCREENSHOTS_CREDENTIALS,
     LANES_APP_ID,
     LANES_APP_PRIVATE_KEY,
 )
@@ -190,6 +203,8 @@ def home_environment(name):
             return hub
     if name == COMMIT_ARTIFACT_TOKEN:
         return COMMIT_ARTIFACT_ENV
+    if name in SCREENSHOTS_CREDENTIALS:
+        return SCREENSHOTS_ENV
     if name in (LANES_APP_ID, LANES_APP_PRIVATE_KEY):
         return LANES_ENV
     return None
@@ -200,6 +215,12 @@ def usable(names, hub):
     pull request with: the PAT, or both halves of the App pair."""
     pat, app_id, app_key = batch_credentials(hub)
     return pat in names or (app_id in names and app_key in names)
+
+
+def screenshots_usable(names):
+    """Whether `names` hold everything the screenshot workflow uploads
+    with: it shows no images without all three."""
+    return set(SCREENSHOTS_CREDENTIALS) <= set(names)
 
 
 def lanes_usable(names):

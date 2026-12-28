@@ -611,6 +611,9 @@ class CallersTest(unittest.TestCase):
         self.assertEqual(credentials.home_environment("RUST_UPDATE_APP_PRIVATE_KEY"), "rust-update")
         self.assertEqual(credentials.home_environment("DWL_UPDATE_PAT"), "dwl-update")
         self.assertEqual(credentials.home_environment("CI_COMMIT_ARTIFACT_TOKEN"), "ci-commit-artifact")
+        self.assertEqual(credentials.home_environment("screenshot_diff_r2_token"), "ci-screenshots")
+        self.assertEqual(credentials.home_environment("SCREENSHOT_DIFF_R2_ACCOUNT_ID"), "ci-screenshots")
+        self.assertEqual(credentials.home_environment("SCREENSHOT_DIFF_R2_PUBLIC_URL"), "ci-screenshots")
         self.assertIsNone(credentials.home_environment("RELEASE_KEYSTORE_BASE64"))
 
 

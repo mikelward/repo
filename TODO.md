@@ -335,8 +335,8 @@
       hubs. Should the App ever take on work that is not an update, renaming
       an environment and moving two secrets is one `repo setup` run.
 
-- [ ] **Redo the environment restriction for the batch and commit-back
-      credentials.** mikelward/repo#37 generalized #36's lanes work to every
+- [ ] **Redo the environment restriction for the batch, commit-back and
+      screenshot credentials.** mikelward/repo#37 generalized #36's lanes work to every
       credential -- one planner (`settle_environment`), one reporter, plus
       `MERGE_REF_EVENTS`/`merge_ref_callers` so a caller on `pull_request`,
       `pull_request_review` or `pull_request_review_comment` holds the
