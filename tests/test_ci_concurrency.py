@@ -22,10 +22,11 @@ class CiConcurrencyTest(unittest.TestCase):
         self.assertIsNotNone(BLOCK, "ci.yml has no workflow-level concurrency block")
         self.assertEqual(len(re.findall(r"^concurrency:", WORKFLOW, re.M)), 1)
 
-    def test_groups_a_pull_request_by_number_and_main_by_commit(self):
+    def test_groups_a_pull_request_by_event_and_number_and_main_by_commit(self):
         self.assertIn(
             "  group: ci-${{ " + MAIN + " && format('main-{0}', github.sha)"
-            " || github.event.pull_request.number || github.ref }}\n",
+            " || format('{0}-{1}', github.event_name,"
+            " github.event.pull_request.number || github.ref) }}\n",
             BLOCK.group(1),
         )
 
