@@ -8,7 +8,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from unittest.mock import patch
 
-from repo_lib import apps, gh, rules, tag_rules
+from repo_lib import apps, credentials, gh, rules, tag_rules
 from repo_lib.cli import main
 from tests.event_policy_fake import EventPolicyFake
 
@@ -3046,6 +3046,13 @@ class SecretsAuditTest(unittest.TestCase):
     through setup (TODO.md). So the exit code is asserted 0 wherever a
     [FIX] is the only finding, on purpose -- flipping that is the
     promotion, and it should have to change these tests."""
+
+    def setUp(self):
+        # Most cases here are about a hub still on its own names, with
+        # gradle-update standing in for one: only go-update has switched.
+        patcher = patch.object(credentials, "SHARED_HUBS", ("go-update",))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _hub_repo(self, hub="gradle-update"):
         fake = FakeGh()

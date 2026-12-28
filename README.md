@@ -363,9 +363,8 @@ run on pushes to the default branch: `repo setup` writes the branch's name
 into their push filters and never rewrites them, so a default branch that
 changes afterward leaves both running on no merge at all. It also audits where secrets live. The fleet's shared credentials -- the
 dependency batches' `UPDATE_APP_ID` + `UPDATE_APP_PRIVATE_KEY` pair, in the
-`update` environment (a hub that has not moved to it yet, which is
-mikelward/npm-update, gradle-update, rust-update and dwl-update, reads its own
-`<HUB>_APP_ID` + `<HUB>_APP_PRIVATE_KEY`, or `<HUB>_PAT`, from one named after
+`update` environment (a hub that has not moved to it, only
+mikelward/dwl-update now, reads its own `<HUB>_APP_ID` + `<HUB>_APP_PRIVATE_KEY`, or `<HUB>_PAT`, from one named after
 it, and `repo setup` fills those from the shared pair), and mikelward/ci-commit-artifact's `CI_COMMIT_ARTIFACT_TOKEN`,
 and mikelward/ci-screenshots's `SCREENSHOT_DIFF_R2_TOKEN`,
 `SCREENSHOT_DIFF_R2_ACCOUNT_ID` and `SCREENSHOT_DIFF_R2_PUBLIC_URL`
