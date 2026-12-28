@@ -535,7 +535,8 @@ def _replan_credentials_after_scaffold(repo, confirmed, specs, rotate):
     after the push rather than before it. A move that would differ keeps
     its old recheck, which then reports the change and holds the move --
     nothing runs that was not shown. A failed read or a different `lanes`
-    binding keeps the whole confirmed plan for the same reason. New
+    binding keeps the whole confirmed plan for the same reason, except one
+    the scaffold itself made possible: see below. New
     findings are added, so a clean exit still means a clean repository."""
     fresh = _plan_credentials(repo, specs, rotate=rotate)
     if fresh.failed:
@@ -545,7 +546,15 @@ def _replan_credentials_after_scaffold(repo, confirmed, specs, rotate):
             warn(f"  {line}")
         return confirmed
     if fresh.lanes_binding != confirmed.lanes_binding:
-        return confirmed
+        # The scaffold's ci.yml publishes as the App, so its push is what
+        # makes a binding possible. That one is a later run's step -- this
+        # run's plan showed none, and `replace` below keeps it that way --
+        # but the pair the plan did show still goes in, unless `lanes` is
+        # already required from another App, or that cannot be read.
+        if confirmed.lanes_binding is not None:
+            return confirmed
+        if _lanes_repoint_state(repo, fresh.lanes_binding) != (None, False):
+            return confirmed
     by_label = {move.label: move for move in fresh.moves}
     moves = []
     for move in confirmed.moves:
