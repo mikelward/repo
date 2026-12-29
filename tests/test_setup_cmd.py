@@ -1783,6 +1783,95 @@ def _run_captured(fake, argv, isatty, out, err):
     return code, out.getvalue(), err.getvalue()
 
 
+class SeveralRepositoriesTest(unittest.TestCase):
+    def _setup(self, argv, one):
+        """`one(args)` stands in for setting up a single repository."""
+        done = []
+
+        def run_one(args):
+            done.append(args.repo)
+            return one(args)
+
+        with patch("repo_lib.setup_cmd._run_one", side_effect=run_one):
+            code, out, err = _run(FakeGh(), argv)
+        return code, done, err
+
+    def test_sets_up_each_repository_once_in_the_order_given(self):
+        code, done, _ = self._setup(["--force", "o/b", "o/a", "O/B"], lambda args: 0)
+        self.assertEqual((code, done), (0, ["o/b", "o/a"]))
+
+    def test_a_failure_does_not_stop_the_rest_and_is_named_at_the_end(self):
+        def one(args):
+            if args.repo == "o/b":
+                raise SystemExit(1)
+            return 0
+
+        code, done, err = self._setup(["--force", "o/a", "o/b", "o/c"], one)
+        self.assertEqual((code, done), (1, ["o/a", "o/b", "o/c"]))
+        self.assertIn("not finished: o/b (", err)
+
+    def test_a_usage_error_stops_at_the_first_repository(self):
+        def one(args):
+            raise SystemExit(2)
+
+        code, done, _ = self._setup(["--force", "o/a", "o/b"], one)
+        self.assertEqual((code, done), (2, ["o/a"]))
+
+    def test_a_malformed_name_stops_before_any_repository(self):
+        code, done, err = self._setup(["--force", "o/a", "nope"], lambda args: 0)
+        self.assertEqual((code, done), (2, []))
+        self.assertIn("'nope' is not OWNER/REPO", err)
+
+    def test_one_repositorys_config_merge_does_not_reach_the_next(self):
+        rules_seen = []
+
+        def one(args):
+            rules_seen.append(list(args.rule))
+            args.rule.append("extra")
+            return 0
+
+        self._setup(["--force", "--rule", "lanes", "o/a", "o/b"], one)
+        self.assertEqual(rules_seen, [["lanes"], ["lanes"]])
+
+    def test_a_credential_from_a_pipe_reaches_every_repository(self):
+        # `--credential NAME=<(...)` can be read only once.
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, read_end)
+        os.write(write_end, b"tok3n")
+        os.close(write_end)
+        values = []
+
+        def one(args):
+            values.extend(s.value for s in setup_cmd._validate_credential_specs(args.credential))
+            return 0
+
+        code, _, err = self._setup(
+            ["--force", "--credential", f"LANES_APP_ID=/dev/fd/{read_end}", "o/a", "o/b"], one
+        )
+        self.assertEqual((code, values), (0, [b"tok3n", b"tok3n"]), err)
+
+    def test_a_credential_command_runs_once_for_the_whole_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = os.path.join(tmp, "runs")
+            # Prints a value and leaves a line behind for each time it ran.
+            command = ["sh", "-c", 'echo ran >> "$1"; echo tok3n', "sh", runs]
+            values = []
+
+            def one(args):
+                specs = setup_cmd._resolve_credential_commands({"LANES_APP_ID": command}, set())
+                values.extend(s.value for s in specs)
+                return 0
+
+            def times_run():
+                with open(runs, encoding="utf-8") as f:
+                    return len(f.readlines())
+
+            self._setup(["--force", "o/a", "o/b"], one)
+            self.assertEqual((times_run(), values), (1, [b"tok3n", b"tok3n"]))
+            self._setup(["--force", "o/a"], one)
+            self.assertEqual(times_run(), 2)  # a later command reads it afresh
+
+
 class SetupCmdTest(unittest.TestCase):
     def test_rejects_a_repo_that_is_not_owner_slash_repo(self):
         fake = FakeGh()

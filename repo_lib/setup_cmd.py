@@ -85,6 +85,7 @@ silently change what gets written.
 """
 
 import argparse
+import copy
 import datetime
 import io
 import json
@@ -198,7 +199,32 @@ def add_arguments(parser):
         ),
     )
     parser.add_argument("--app", action="append", default=[], help="a GitHub App slug (repeatable)")
-    parser.add_argument("repo", metavar="OWNER/REPO")
+    parser.add_argument(
+        "repos",
+        nargs="+",
+        metavar="OWNER/REPO",
+        help="a repository to set up (several are done one after another)",
+    )
+
+
+# Each value this command read, by where it came from. A run over several
+# repositories reads each source once: `<(...)` and /dev/stdin are empty the
+# second time, and a `command:` may be slow, paid or interactive. run() sets
+# this up and drops it on every exit, so no value outlives the command.
+_values = None
+
+
+def _read_once(source, read):
+    if _values is None:
+        return read()
+    if source not in _values:
+        _values[source] = read()
+    return _values[source]
+
+
+def _read_file(path):
+    with open(os.path.expanduser(path), "rb") as f:
+        return f.read()
 
 
 @dataclass
@@ -275,8 +301,7 @@ def _validate_secret_specs(raw_specs):
             # command-line path (see _validate_credential_specs). Inside the
             # try because a `~user` segment with an embedded NUL raises
             # ValueError in expanduser itself; caught here as the same exit 2.
-            with open(os.path.expanduser(spec.path), "rb") as f:
-                spec.value = f.read()
+            spec.value = _read_once(("file", spec.path), lambda: _read_file(spec.path))
         except (OSError, ValueError):
             error(f"cannot read '{spec.path}' (from --secret {raw})")
             raise SystemExit(2)
@@ -332,8 +357,7 @@ def _validate_credential_specs(raw_specs):
             # because a `~user` segment with an embedded NUL raises ValueError
             # in expanduser itself, before open() -- caught here as the same
             # contextual exit 2 rather than escaping as a traceback (Codex).
-            with open(os.path.expanduser(spec.path), "rb") as f:
-                spec.value = f.read()
+            spec.value = _read_once(("file", spec.path), lambda: _read_file(spec.path))
         except (OSError, ValueError):
             # ValueError too: a path with a NUL ("embedded null byte") or a
             # lone surrogate (UnicodeEncodeError, a ValueError subclass) can't
@@ -405,7 +429,9 @@ def _resolve_credential_commands(commands, already_supplied):
             # and the command is waiting on input the operator can't see. The
             # value is on stdout, so it never lands on the terminal (Codex,
             # mikelward/repo#68).
-            proc = subprocess.run(argv, stdout=subprocess.PIPE)
+            proc = _read_once(
+                ("command", *argv), lambda: subprocess.run(argv, stdout=subprocess.PIPE)
+            )
         except (OSError, ValueError) as e:
             # OSError: the command could not start (not found, not executable).
             # ValueError: an argv item with an embedded NUL -- the path reader
@@ -2232,6 +2258,39 @@ def _apply_config(args, cfg):
 
 
 def run(args):
+    """Sets up each repository in turn, as if by a command of its own: its own
+    plan, confirmation and record. One that fails or is declined doesn't stop
+    the rest. A usage error (exit 2) does: it is about the command line, the
+    config or the credentials, which every repository shares."""
+    global _values
+    seen = {}
+    for repo in args.repos:
+        if not OWNER_REPO_RE.match(repo):
+            error(f"'{repo}' is not OWNER/REPO")
+            raise SystemExit(2)
+        seen.setdefault(repo.lower(), repo)
+    unfinished = []
+    _values = {}
+    try:
+        for repo in seen.values():
+            # A copy, because the config is merged into it.
+            one = copy.deepcopy(args)
+            one.repo = repo
+            try:
+                _run_one(one)
+            except SystemExit as e:
+                if len(seen) == 1 or e.code == 2:
+                    raise
+                unfinished.append(repo)
+    finally:
+        _values = None
+    if unfinished:
+        error("not finished: " + " ".join(unfinished) + " (each is explained above)")
+        raise SystemExit(1)
+    return 0
+
+
+def _run_one(args):
     rules.reset_evidence_cache()  # one run's evidence, never an earlier one's
     try:
         return _run_logged(args)
@@ -2245,10 +2304,8 @@ def run(args):
 
 
 def _run_logged(args):
-    if args.dry_run or args.no_log or not OWNER_REPO_RE.match(args.repo):
-        # A dry run changes nothing, so there is nothing to record; a name
-        # this has already rejected is _run's error to report, not a path
-        # to build a log from.
+    if args.dry_run or args.no_log:
+        # A dry run changes nothing, so there is nothing to record.
         return _run(args)
     now = datetime.datetime.now(datetime.timezone.utc)
     log = _Log(
@@ -2268,10 +2325,6 @@ def _run_logged(args):
 
 
 def _run(args, log=None):
-    if not OWNER_REPO_RE.match(args.repo):
-        error(f"'{args.repo}' is not OWNER/REPO")
-        raise SystemExit(2)
-
     # Contradictions are checked against the COMMAND LINE, before the config
     # merge below can rewrite args.rule/args.app -- otherwise --no-app would
     # clear a --app given beside it and the contradiction would go unseen.

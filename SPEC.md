@@ -11,11 +11,18 @@ on, or adds a flag is a change to this file first.
 **one command run one way**: the same invocation, with the same flags, over
 every repository --
 
-    repo list | xargs -n1 repo setup --force --credential NAME=PATH ...
+    repo list | xargs repo setup --force --credential NAME=PATH ...
 
 -- repeated until every repository reports nothing deferred and nothing
 held, and the run exits 0. After a few passes every repository is at the
 fleet standard: fully set up, with every protection in place.
+
+Given several repositories, one command sets each up in turn, with its own
+plan, confirmation and record. One that fails or is declined doesn't stop
+the rest, and the ones left unfinished are named at the end. A usage error
+does stop the run, since every repository shares the command line, config and
+credentials. Each credential's source is read once for the whole command, so
+a pipe works and a `command:` runs once.
 
 The stopping condition is "no gaps left", and a repository with none
 writes nothing and says nothing. A supplied `--credential` is written
@@ -95,7 +102,7 @@ how to fetch it; a file path's leading `~`/`~user` is expanded, as for any
 do it), `rules`, `apps`, `force`, and
 `app_logins` (an App id to its bot slug, so a bound check's status creator
 is matched without reading the account's App installations -- below). With
-it in place the loop is `repo list | xargs -n1 repo setup`. The command
+it in place the loop is `repo list | xargs repo setup --force`. The command
 line overrides the file by replacing or adding a value (a `--rule`/`--app`
 set, a `--credential` path), and `--no-config` ignores the file entirely;
 a per-value negative override exists only where turning the value off for
