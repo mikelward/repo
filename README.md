@@ -12,7 +12,7 @@ counterparts; they're new here.
 `repo setup` is a convergence loop, and one command run one way: the same
 invocation, with the same flags, over every repository --
 
-    repo list | xargs -n1 repo setup --force --credential NAME=PATH ...
+    repo list | xargs repo setup --force --credential NAME=PATH ...
 
 -- repeated until nothing is left deferred or held. Every repository ends
 at the standard, fully set up and with every protection in place, with
@@ -127,10 +127,8 @@ materialized only for the run. Three ways, cheapest first:
   umask 077                                   # 0600 temp files
   tmp=$(mktemp -d) || exit                    # abort if the temp dir can't be made
   trap 'rm -rf "$tmp"' EXIT
-  op read op://vault/update-app/key > "$tmp/key" || exit   # a failed fetch aborts before the loop
-  for repo in $(cat ~/repos); do
-    ./repo setup --credential UPDATE_APP_PRIVATE_KEY="$tmp/key" ... "$repo"
-  done
+  op read op://vault/update-app/key > "$tmp/key" || exit   # a failed fetch aborts before any repository
+  xargs ./repo setup --force --credential UPDATE_APP_PRIVATE_KEY="$tmp/key" ... < ~/repos
   ```
 
   The `|| exit` matters: `op read` failing after it has written partial or
@@ -211,7 +209,7 @@ repo setup [--dry-run] [--force|--no-force] [-v|--verbose] [--no-rules]
            [--no-bootstrap] [--config FILE] [--no-config] [--no-app] [--rotate]
            [--log FILE] [--no-log] [--rule CHECK]...
            [--secret NAME[@ENV]=PATH]... [--credential NAME=PATH]...
-           [--app SLUG]... OWNER/REPO
+           [--app SLUG]... OWNER/REPO...
 repo audit [--branch NAME] OWNER/REPO [CHECK...]
 repo cleanup [--dry-run] [--force] [--older-than DAYS]
              [--log FILE] OWNER/REPO
@@ -336,7 +334,7 @@ brand-new repo, one only partway set up, and one already complete all
 converge on the same result -- behind one combined plan and a single
 confirmation for the whole repository -- with `--force` meaning only
 "apply without asking"; it waives no guard. By default it prints only what it
-actually changed, so `repo list | xargs -n1 repo setup --force` stays
+actually changed, so `repo list | xargs repo setup --force` stays
 quiet across an already-in-shape fleet; when GitHub's hourly request limit
 is nearly used up, it says so and waits for the reset (up to an hour) before
 starting the next repository; `-v`/`--verbose` shows the full
@@ -505,7 +503,7 @@ When the App's key is supplied that coverage is read *as the App* (the
 repo-scoped installation endpoint over an App JWT), so the precondition holds
 on a gh-auth token; otherwise it reads `user/installations`.
 Across a fleet:
-`repo list | xargs -n1 repo setup --force --credential UPDATE_APP_ID=update-app-id.txt --credential UPDATE_APP_PRIVATE_KEY=update-app.pem --credential CI_COMMIT_ARTIFACT_TOKEN=token.txt --credential SCREENSHOT_DIFF_R2_TOKEN=r2-token.txt --credential SCREENSHOT_DIFF_R2_ACCOUNT_ID=r2-account.txt --credential SCREENSHOT_DIFF_R2_PUBLIC_URL=r2-url.txt --credential LANES_APP_ID=app-id.txt --credential LANES_APP_PRIVATE_KEY=app.pem`.
+`repo list | xargs repo setup --force --credential UPDATE_APP_ID=update-app-id.txt --credential UPDATE_APP_PRIVATE_KEY=update-app.pem --credential CI_COMMIT_ARTIFACT_TOKEN=token.txt --credential SCREENSHOT_DIFF_R2_TOKEN=r2-token.txt --credential SCREENSHOT_DIFF_R2_ACCOUNT_ID=r2-account.txt --credential SCREENSHOT_DIFF_R2_PUBLIC_URL=r2-url.txt --credential LANES_APP_ID=app-id.txt --credential LANES_APP_PRIVATE_KEY=app.pem`.
 `repo cleanup` deletes the branches a repository has finished with. It exists
 because this fleet used to leave GitHub's "automatically delete head branches"
 off with nothing else sweeping up -- mikelward/simmo reached 192 branches, 184
