@@ -62,7 +62,7 @@ def failure_advice(text):
     """Whether the failed GitHub call `text` describes clears by itself, and
     what fixes it, or None where the text doesn't tell."""
     low = (text or "").lower()
-    if "rate limit" in low:
+    if "rate limit" in low or "http 429" in low:
         return "Temporary: yes, GitHub's request limit. Run the same command again in an hour."
     if is_server_error(text):
         return "Temporary: yes, a fault at GitHub's end. Run the same command again."

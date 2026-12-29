@@ -1386,11 +1386,11 @@ def lanes_ambient_gate(texts):
     )
 
 
-def ambient_gate_finding(texts):
-    """What setup and audit both say of `lanes_ambient_gate`'s workflows, or
-    None when there are none.
+def ambient_gate_findings(texts):
+    """What setup and audit both say of `lanes_ambient_gate`'s workflows, as
+    one `finding()` per category (leftover steps vs. unhanded jobs).
 
-    A workflow that also runs `gate` with the App's credential has moved
+    A workflow that also runs `gate` with the fleet App's credential has moved
     over already: the step without it is what the move left behind, and the
     fix is to remove it, not to hand it the credential. The rest of its job
     may be real CI, so the advice is about the step."""
@@ -1404,9 +1404,13 @@ def ambient_gate_finding(texts):
                     continue
                 if not _is_lanes(step["uses"]) or _step_mode(step) != "gate":
                     continue
-                handed = {key.lower() for key in _step_inputs(step) or {}} & LANES_INPUTS
+                inputs = _step_inputs(step)
+                if inputs is None:
+                    continue
+                handed = {key.lower() for key in inputs} & LANES_INPUTS
                 if handed == LANES_INPUTS:
-                    posts_as_app = True
+                    if _credential_source(inputs) is CREDENTIAL_FLEET:
+                        posts_as_app = True
                 elif not handed:
                     bare.append(f"`{job_id}`")
         jobs = f"{' and '.join(dict.fromkeys(bare))} in {workflow_label(name)}"
@@ -1434,8 +1438,7 @@ def ambient_gate_finding(texts):
                 f"\"Trusted publishing\"), then run `repo setup` again.",
             )
         )
-    # One finding: `binding_safe` and the exit status are about the whole.
-    return "\n".join(said) if said else None
+    return said
 
 
 def classify_only_finding(names):

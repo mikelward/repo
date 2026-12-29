@@ -6982,6 +6982,32 @@ class LanesCredentialStepTest(unittest.TestCase):
         self.assertIn("and the whole job where it does nothing else", err)
         self.assertNotIn("without the lanes App's credentials", err)
 
+    def test_leftover_and_unhanded_gates_each_get_their_own_finding(self):
+        fake = self._publisher()
+        gate = """  {}:
+    runs-on: ubuntu-latest
+    {}
+    steps:
+      - uses: mikelward/lanes@main
+        with:
+          mode: gate
+"""
+        app = "          app-id: ${{ secrets.LANES_APP_ID }}\n          app-private-key: ${{ secrets.LANES_APP_PRIVATE_KEY }}\n"
+        fake.workflow_files = ["ci.yml", "other.yml"]
+        fake.workflow_texts = {
+            "ci.yml": fake.workflow_texts["ci.yml"]
+            + gate.format("lanes", "if: always()")
+            + gate.format("finalize", "environment: lanes")
+            + app,
+            "other.yml": "name: other\non: push\njobs:\n" + gate.format("check", "if: always()"),
+        }
+        fake.env_secret_names = {"lanes": set(self.PAIR)}
+        code, out, err = _run(fake, ["--force", "--no-rules", REPO])
+        self.assertEqual(code, 1)
+        self.assertIn("error: not fixed: lanes: old `gate` steps are left over", err)
+        self.assertIn("error: not fixed: lanes: these CI jobs post `lanes` without the lanes App's credentials", err)
+        self.assertEqual(err.count("credential:lanes:ambient-gate"), 1, err)
+
     def test_a_policy_someone_set_is_reported_not_rewritten(self):
         fake = self._publisher()
         fake.env_secret_names = {"lanes": set(self.PAIR)}

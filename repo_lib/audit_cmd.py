@@ -99,7 +99,7 @@ import re
 import urllib.parse
 
 from repo_lib import apps, credentials, event_policy, gh, rules, tag_rules
-from repo_lib.common import error, error_lines, indented
+from repo_lib.common import error, error_lines, finding, indented
 
 # Same shape as setup_cmd.py's/secrets_cmd.py's own OWNER_REPO_RE -- kept
 # as its own module-level copy rather than imported, matching this
@@ -743,31 +743,43 @@ def audit_secrets(repo, ok, fix):
         ran = f"{credentials.workflow_labels(refused)} runs on {credentials.MERGE_REF_RUNS}"
         if refused and (wrong is None or policy == []):
             fix(
-                f"{label}: {ran}, which environment '{environment}' refuses, so the credential never "
-                f"reaches the {workflow} there -- run it on another event"
+                finding(
+                    f"{label}: {ran}, which environment '{environment}' refuses, so the credential never "
+                    f"reaches the {workflow} there.",
+                    "merge a pull request that runs it on another event.",
+                )
             )
         elif refused:
             fix(
-                f"{label}: environment '{environment}' {wrong}, and {ran}, which a restricted "
-                f"environment refuses -- run it on another event, then "
-                + (
-                    f"`repo setup {repo}` restricts it to '{default}'"
-                    if policy == "open"
-                    else f"restrict it to '{default}' in the environment's settings (`repo setup` "
-                    f"rewrites no policy someone set)"
+                finding(
+                    f"{label}: environment '{environment}' {wrong}, and {ran}, which a restricted "
+                    f"environment refuses.",
+                    "merge a pull request that runs it on another event, then "
+                    + (
+                        f"run `repo setup {repo}` to restrict it to '{default}'."
+                        if policy == "open"
+                        else f"restrict it to '{default}' in the environment's settings (`repo setup` "
+                        f"rewrites no policy someone set)."
+                    ),
                 )
             )
         elif wrong is None:
             ok(f"{label}: environment '{environment}' admits only the trusted base branch")
         elif credentials.restrictable(policy):
             fix(
-                f"{label}: environment '{environment}' {wrong} -- `repo setup {repo}` restricts it to "
-                f"'{default}'" + ("" if inherits else " once every caller passes `secrets: inherit`")
+                finding(
+                    f"{label}: environment '{environment}' {wrong}.",
+                    f"run `repo setup {repo}` to restrict it to '{default}'"
+                    + ("." if inherits else " once every caller passes `secrets: inherit`."),
+                )
             )
         else:
             fix(
-                f"{label}: environment '{environment}' {wrong} -- restrict it to '{default}' in the "
-                f"environment's settings (`repo setup` rewrites no policy someone set)"
+                finding(
+                    f"{label}: environment '{environment}' {wrong}.",
+                    f"restrict it to '{default}' in the environment's settings (`repo setup` rewrites "
+                    f"no policy someone set).",
+                )
             )
 
     # Every workflow is read, on every branch: a batch's caller is
@@ -795,11 +807,13 @@ def audit_secrets(repo, ok, fix):
     ]
     for hub in unknown:
         fix(
-            f"{hub}: {credentials.workflow_labels(unread[hub])} mentions "
-            f"{credentials.hub_workflow(hub)} in a shape "
-            f"this cannot read as a caller -- whether the batch runs there cannot be told; write "
-            f"the caller as a job-level `uses:` (`repo setup` moves or deletes nothing of its "
-            f"until then)"
+            finding(
+                f"{hub}: {credentials.workflow_labels(unread[hub])} mentions "
+                f"{credentials.hub_workflow(hub)} in a shape "
+                f"this cannot read as a caller, so whether the batch runs there cannot be told.",
+                "write the caller as a job-level `uses:` (`repo setup` moves or deletes nothing of its "
+                "until then).",
+            )
         )
     for hub in hubs:
         pat, app_id, app_key = credentials.batch_credentials(hub)
@@ -817,17 +831,21 @@ def audit_secrets(repo, ok, fix):
             if not verdict:
                 inherits = False
                 fix(
-                    f"{hub}: {credentials.workflow_label(caller)} passes its secrets by name, "
-                    f"so a credential in the '{hub}' "
-                    f"environment never reaches the batch -- convert the caller to `secrets: inherit`"
+                    finding(
+                        f"{hub}: {credentials.workflow_label(caller)} passes its secrets by name, "
+                        f"so a credential in the '{hub}' environment never reaches the batch.",
+                        "convert the caller to `secrets: inherit`.",
+                    )
                 )
         if as_repository:
             # Reported even when the environment already holds a copy: the
             # repository one is what still reaches the update job.
             fix(
-                f"{hub}: {', '.join(as_repository)} is a repository secret, which reaches "
-                f"every job of every workflow, the batch's untrusted update job included -- "
-                f"{move_command(as_repository)} moves it into the '{hub}' environment"
+                finding(
+                    f"{hub}: {', '.join(as_repository)} is a repository secret, which reaches "
+                    f"every job of every workflow, the batch's untrusted update job included.",
+                    f"{move_command(as_repository)} moves it into the '{hub}' environment.",
+                )
             )
         if in_environment:
             if not as_repository and inherits is True:
@@ -848,12 +866,15 @@ def audit_secrets(repo, ok, fix):
             # Half a pair in the environment is one `repo setup` keeps, and
             # does not complete from the shared pair, unless it rotates.
             if app_id in env_secrets or app_key in env_secrets:
-                command = f"{move_command(credentials.UPDATE_CREDENTIALS, rotate=True)} replaces it with a whole one"
+                command = f"{move_command(credentials.UPDATE_CREDENTIALS, rotate=True)} replaces it with a whole one."
             else:
-                command = f"{move_command(credentials.UPDATE_CREDENTIALS)} sets one"
+                command = f"{move_command(credentials.UPDATE_CREDENTIALS)} sets one."
             fix(
-                f"{hub}: environment '{hub}' holds no batch credential ({pat}, or {app_id} "
-                f"and {app_key}){half} -- the batch opens its pull requests as GITHUB_TOKEN; {command}"
+                finding(
+                    f"{hub}: environment '{hub}' holds no batch credential ({pat}, or {app_id} "
+                    f"and {app_key}){half}, so the batch opens its pull requests as GITHUB_TOKEN.",
+                    command,
+                )
             )
 
     own_names = [hub for hub in (*hubs, *unknown) if hub not in credentials.SHARED_HUBS]
@@ -871,9 +892,11 @@ def audit_secrets(repo, ok, fix):
             if hub not in credentials.SHARED_HUBS:
                 continue
             fix(
-                f"{hub}: {credentials.workflow_labels(naming)} reads the hub's own credential -- point it at "
-                f"{' and '.join(credentials.UPDATE_CREDENTIALS)} in the '{credentials.UPDATE_ENV}' "
-                f"environment; `repo setup` keeps the old one until then"
+                finding(
+                    f"{hub}: {credentials.workflow_labels(naming)} reads the hub's own credential.",
+                    f"point it at {' and '.join(credentials.UPDATE_CREDENTIALS)} in the "
+                    f"'{credentials.UPDATE_ENV}' environment (`repo setup` keeps the old one until then).",
+                )
             )
     expected = {name for hub in own_names for name in credentials.batch_credentials(hub)}
     every_batch_name = {
@@ -882,8 +905,10 @@ def audit_secrets(repo, ok, fix):
     stale = sorted(name for name in repo_secrets if name in every_batch_name and name not in expected)
     if stale:
         fix(
-            f"batch credential(s) for a batch this repository does not run: "
-            f"{', '.join(stale)} -- `repo setup {repo}` deletes them"
+            finding(
+                f"batch credential(s) for a batch this repository does not run: {', '.join(stale)}.",
+                f"`repo setup {repo}` deletes them.",
+            )
         )
     # A batch whose caller was removed can leave its credential behind in
     # the hub's environment -- the place this audit steers it to -- where
@@ -898,9 +923,11 @@ def audit_secrets(repo, ok, fix):
         )
         if left_behind:
             fix(
-                f"batch credential(s) for a batch this repository does not run, in the "
-                f"'{environment}' environment: {', '.join(left_behind)} -- "
-                f"`repo setup {repo}` deletes them"
+                finding(
+                    f"batch credential(s) for a batch this repository does not run, in the "
+                    f"'{environment}' environment: {', '.join(left_behind)}.",
+                    f"`repo setup {repo}` deletes them.",
+                )
             )
 
     # The commit-back and screenshot workflows, audited the way their batch
@@ -950,11 +977,13 @@ def audit_secrets(repo, ok, fix):
             continue
         if unread:
             fix(
-                f"{label}: {credentials.workflow_labels(unread)} mentions "
-                f"{prefix if isinstance(prefix, str) else credentials.workflow_name(prefix)} in a shape "
-                f"this cannot read as a "
-                f"caller -- whether the {noun} is used there cannot be told; write the caller as a "
-                f"job-level `uses:` (`repo setup` moves or deletes nothing of its until then)"
+                finding(
+                    f"{label}: {credentials.workflow_labels(unread)} mentions "
+                    f"{prefix if isinstance(prefix, str) else credentials.workflow_name(prefix)} in a shape "
+                    f"this cannot read as a caller, so whether the {noun} is used there cannot be told.",
+                    "write the caller as a job-level `uses:` (`repo setup` moves or deletes nothing of its "
+                    "until then).",
+                )
             )
             continue
         if not callers:
@@ -969,8 +998,11 @@ def audit_secrets(repo, ok, fix):
                     where.append(f"in the '{environment}' environment")
                 if where:
                     fix(
-                        f"{name} {' and '.join(where)}, but no workflow here calls "
-                        f"{credentials.workflow_name(prefix)} -- `repo setup {repo}` deletes it"
+                        finding(
+                            f"{name} {' and '.join(where)}, but no workflow here calls "
+                            f"{credentials.workflow_name(prefix)}.",
+                            f"`repo setup {repo}` deletes it.",
+                        )
                     )
             continue
         inherits = True
@@ -978,17 +1010,20 @@ def audit_secrets(repo, ok, fix):
             if not verdict:
                 inherits = False
                 fix(
-                    f"{label}: {credentials.workflow_label(caller)} passes its secrets by name, "
-                    f"so a {noun} in the '{label}' "
-                    f"environment never reaches the {workflow} -- convert the caller to "
-                    f"`secrets: inherit`"
+                    finding(
+                        f"{label}: {credentials.workflow_label(caller)} passes its secrets by name, "
+                        f"so a {noun} in the '{label}' environment never reaches the {workflow}.",
+                        "convert the caller to `secrets: inherit`.",
+                    )
                 )
         for name in as_repository:
             # Reported even when the environment already holds a copy: the
             # repository one is what reaches every job of every workflow.
             fix(
-                f"{name} is a repository secret, which reaches every job of every workflow -- "
-                f"{move_command(lacking or [name])} moves it into the '{label}' environment"
+                finding(
+                    f"{name} is a repository secret, which reaches every job of every workflow.",
+                    f"{move_command(lacking or [name])} moves it into the '{label}' environment.",
+                )
             )
         if not lacking:
             if not as_repository and inherits:
@@ -998,8 +1033,10 @@ def audit_secrets(repo, ok, fix):
         missing = [name for name in lacking if name not in as_repository]
         if missing:
             fix(
-                f"{label}: environment '{label}' holds no {', '.join(missing)} -- {without}; "
-                f"{move_command(lacking)} sets {'one' if len(names) == 1 else 'what is missing'}"
+                finding(
+                    f"{label}: environment '{label}' holds no {', '.join(missing)}: {without}.",
+                    f"{move_command(lacking)} sets {'one' if len(names) == 1 else 'what is missing'}.",
+                )
             )
 
     # The lanes App credential, audited the way the two above are -- with
@@ -1022,9 +1059,12 @@ def audit_secrets(repo, ok, fix):
     as_repository = [name for name in (app_id, app_key) if name in repo_secrets]
     for name in incomplete:
         fix(
-            f"{label}: {credentials.workflow_label(name)} hands {action} one of `app-id` and "
-            f"`app-private-key` without the other, so the step cannot authenticate as the App and "
-            f"publishes nothing; hand it both"
+            finding(
+                f"{label}: {credentials.workflow_label(name)} hands {action} one of `app-id` and "
+                f"`app-private-key` without the other, so the step cannot authenticate as the App and "
+                f"publishes nothing.",
+                "hand it both.",
+            )
         )
     for name in foreign:
         # The input NAMES say the step authenticates as an App; the values
@@ -1033,10 +1073,13 @@ def audit_secrets(repo, ok, fix):
         # while the credential actually publishing sat wherever it sat
         # (Codex, mikelward/repo#36).
         fix(
-            f"{label}: {credentials.workflow_label(name)} hands {action} `app-id` and "
-            f"`app-private-key` from secrets that are not {app_id} and {app_key}, so it publishes "
-            f"as an App this tool does not manage -- point it at the fleet pair, or place that App's "
-            f"own credential by hand and keep it out of repository-level secrets"
+            finding(
+                f"{label}: {credentials.workflow_label(name)} hands {action} `app-id` and "
+                f"`app-private-key` from secrets that are not {app_id} and {app_key}, so it publishes "
+                f"as an App this tool does not manage.",
+                "point it at the fleet pair, or place that App's own credential by hand and keep it out "
+                "of repository-level secrets.",
+            )
         )
     # Whether `repo setup` would reach the environment's policy at all.
     # Each of these makes its planner report and return before any
@@ -1131,23 +1174,32 @@ def audit_secrets(repo, ok, fix):
         return _setup_stops(blocked)
     if unread:
         fix(
-            f"{label}: {credentials.workflow_labels(unread)} mentions {action} in a shape this "
-            f"cannot read as a step -- whether the App credential is used there cannot be told; "
-            f"write it as a step-level `uses:` (`repo setup` moves or deletes nothing of its until then)"
+            finding(
+                f"{label}: {credentials.workflow_labels(unread)} mentions {action} in a shape this "
+                f"cannot read as a step, so whether the App credential is used there cannot be told.",
+                "write it as a step-level `uses:` (`repo setup` moves or deletes nothing of its until then).",
+            )
         )
     elif indirect:
         fix(
-            f"{label}: {credentials.workflow_labels(indirect)} names {app_id} or {app_key} with no "
-            f"{action} step this can read taking them -- a local composite action reads its own "
-            f"`action.yml`, which this does not, so whether the credential is used there cannot be "
-            f"told (`repo setup` moves or deletes nothing of its until then)"
+            finding(
+                f"{label}: {credentials.workflow_labels(indirect)} names {app_id} or {app_key} with no "
+                f"{action} step this can read taking them (a local composite action reads its own "
+                f"`action.yml`, which this does not), so whether the credential is used there cannot be "
+                f"told.",
+                f"hand them to a {action} step in the workflow itself (`repo setup` moves or deletes "
+                f"nothing of its until then).",
+            )
         )
     elif called:
         fix(
-            f"{label}: {credentials.workflow_labels(called)} calls a reusable workflow this cannot "
-            f"read, and a lanes step in that workflow is invisible here -- whether the credential "
-            f"publishes cannot be told, so it is kept (`repo setup` deletes nothing of its until "
-            f"a workflow here publishes readably)"
+            finding(
+                f"{label}: {credentials.workflow_labels(called)} calls a reusable workflow this cannot "
+                f"read, and a lanes step in that workflow is invisible here, so whether the credential "
+                f"publishes cannot be told and it is kept.",
+                f"run {action} in a workflow of this repository, or delete the unused credential by hand "
+                f"(`repo setup` deletes nothing of its until a workflow here publishes readably).",
+            )
         )
     elif not publishers and not incomplete and not foreign:
         where = []
@@ -1158,8 +1210,11 @@ def audit_secrets(repo, ok, fix):
             where.append(f"{', '.join(left_behind)} in the '{environment}' environment")
         if where:
             fix(
-                f"{' and '.join(where)}, but no workflow here publishes the lanes status as the "
-                f"App (a {action} step taking `app-id`) -- `repo setup {repo}` deletes it"
+                finding(
+                    f"{' and '.join(where)}, but no workflow here publishes the lanes status as the "
+                    f"App (a {action} step taking `app-id`).",
+                    f"`repo setup {repo}` deletes it.",
+                )
             )
     else:
         declares = True
@@ -1200,22 +1255,27 @@ def audit_secrets(repo, ok, fix):
                         f"declare `environment: {label}`"
                     )
                 fix(
-                    f"{label}: {credentials.workflow_label(name)} publishes the lanes status as the "
-                    f"App from a job that does not declare `environment: {label}`, so a credential "
-                    f"in that environment never reaches it -- `init` fails outright and `gate` "
-                    f"silently falls back to the ambient check-run; declare the environment on "
-                    f"every job that takes `app-id`"
+                    finding(
+                        f"{label}: {credentials.workflow_label(name)} publishes the lanes status as the "
+                        f"App from a job that does not declare `environment: {label}`, so a credential "
+                        f"in that environment never reaches it (`init` fails outright and `gate` "
+                        f"silently falls back to an ordinary check).",
+                        "declare the environment on every job that takes `app-id`.",
+                    )
                 )
         if as_repository:
             # Reported even when the environment already holds a copy: the
             # repository one is what reaches every job of every workflow --
             # a same-repo pull request's own push-triggered run included.
             fix(
-                f"{label}: {', '.join(as_repository)} is a repository secret, which reaches every "
-                f"job of every workflow -- a same-repo pull request's push-triggered run included, "
-                f"which is the hole trusted publishing exists to close -- "
-                f"{move_command(as_repository)} moves it into the '{label}' environment"
-                + setup_stops()
+                finding(
+                    f"{label}: {', '.join(as_repository)} is a repository secret, which reaches every "
+                    f"job of every workflow -- a same-repo pull request's push-triggered run included, "
+                    f"which is the hole trusted publishing exists to close.",
+                    f"{move_command(as_repository)} moves it into the '{label}' environment"
+                    + setup_stops()
+                    + ".",
+                )
             )
         if trusted and not credentials.lanes_status_publishers(credentials.on_default_branch(texts)):
             # The default branch's copies only: a feature branch running
@@ -1232,7 +1292,8 @@ def audit_secrets(repo, ok, fix):
             # holds the pair and whose `gate` step does not reads as
             # publishing while the required verdict is still ambient
             # (Codex, mikelward/repo#36).
-            fix(credentials.ambient_gate_finding(credentials.on_default_branch(texts)))
+            for message in credentials.ambient_gate_findings(credentials.on_default_branch(texts)):
+                fix(message)
         if credentials.lanes_usable(env_secrets):
             if not as_repository and declares and trusted and not foreign and not ambient_gate:
                 ok(f"{label}: the App credential lives in the '{label}' environment")
@@ -1243,9 +1304,12 @@ def audit_secrets(repo, ok, fix):
                 else ""
             )
             fix(
-                f"{label}: environment '{label}' holds no App credential ({app_id} and "
-                f"{app_key}){half} -- the workflow cannot publish the `{label}` status the ruleset "
-                f"requires; {move_command([app_id, app_key])} sets one" + setup_stops()
+                finding(
+                    f"{label}: environment '{label}' holds no App credential ({app_id} and "
+                    f"{app_key}){half}, so the workflow cannot publish the `{label}` status the ruleset "
+                    f"requires.",
+                    f"{move_command([app_id, app_key])} sets one" + setup_stops() + ".",
+                )
             )
         if environment is not None:
             try:
@@ -1258,21 +1322,29 @@ def audit_secrets(repo, ok, fix):
                 ok(f"{label}: environment '{environment}' admits only the trusted base branch")
             elif policy == "open":
                 fix(
-                    f"{label}: environment '{environment}' {wrong} -- a same-repo pull request's "
-                    f"push-triggered workflow reads the App credential exactly as the trusted "
-                    f"jobs do; `repo setup {repo}` restricts it to '{default}'" + setup_stops(True)
+                    finding(
+                        f"{label}: environment '{environment}' {wrong}: a same-repo pull request's "
+                        f"push-triggered workflow reads the App credential exactly as the trusted "
+                        f"jobs do.",
+                        f"`repo setup {repo}` restricts it to '{default}'" + setup_stops(True) + ".",
+                    )
                 )
             elif credentials.restrictable(policy):
                 fix(
-                    f"{label}: environment '{environment}' {wrong} -- custom-policy mode with no "
-                    f"branch named, the state a restriction leaves when its second write fails, so "
-                    f"no job reaches the credential; `repo setup {repo}` completes it with "
-                    f"'{default}'" + setup_stops(True)
+                    finding(
+                        f"{label}: environment '{environment}' {wrong}: custom-policy mode with no "
+                        f"branch named, the state a restriction leaves when its second write fails, so "
+                        f"no job reaches the credential.",
+                        f"`repo setup {repo}` completes it with '{default}'" + setup_stops(True) + ".",
+                    )
                 )
             else:
                 fix(
-                    f"{label}: environment '{environment}' {wrong} -- restrict it to '{default}' "
-                    f"in the environment's settings (`repo setup` rewrites no policy someone set)"
+                    finding(
+                        f"{label}: environment '{environment}' {wrong}.",
+                        f"restrict it to '{default}' in the environment's settings (`repo setup` "
+                        f"rewrites no policy someone set).",
+                    )
                 )
 
     other = sorted(name for name in repo_secrets if name not in credentials.FLEET_CREDENTIALS)

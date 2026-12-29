@@ -1452,5 +1452,84 @@ class BranchPolicyTest(unittest.TestCase):
         self.assertEqual(writes, [])
 
 
+class AmbientGateFindingsTest(unittest.TestCase):
+    def test_a_gate_with_unreadable_with_is_not_listed_as_bare(self):
+        # `_step_inputs` returns None when `with:` is not a mapping; an
+        # unreadable step must be skipped like `_lanes_jobs` skips it, not
+        # reported as an unhanded job alongside a real bare gate.
+        text = """jobs:
+  bare:
+    steps:
+      - uses: mikelward/lanes@main
+        with:
+          mode: gate
+  weird:
+    steps:
+      - uses: mikelward/lanes@main
+        with: not-a-mapping
+"""
+        findings = credentials.ambient_gate_findings({credentials.WorkflowName("ci.yml"): text})
+        self.assertEqual(len(findings), 1)
+        self.assertIn("`bare` in ci", findings[0])
+        self.assertNotIn("`weird`", findings[0])
+
+    def test_a_foreign_app_gate_does_not_mark_an_unhanded_gate_as_leftover(self):
+        # Only a gate step handed the fleet App's secrets means the workflow
+        # has moved over; another App's secrets do not.
+        text = """jobs:
+  bare:
+    steps:
+      - uses: mikelward/lanes@main
+        with:
+          mode: gate
+  other:
+    steps:
+      - uses: mikelward/lanes@main
+        with:
+          mode: gate
+          app-id: ${{ secrets.OTHER_APP_ID }}
+          app-private-key: ${{ secrets.OTHER_APP_PRIVATE_KEY }}
+"""
+        findings = credentials.ambient_gate_findings({credentials.WorkflowName("ci.yml"): text})
+        self.assertEqual(len(findings), 1)
+        self.assertIn("without the lanes App's credentials", findings[0])
+        self.assertNotIn("left over", findings[0])
+
+    def test_leftover_and_unhanded_workflows_return_separate_findings(self):
+        leftover = """jobs:
+  old:
+    steps:
+      - uses: mikelward/lanes@main
+        with:
+          mode: gate
+  finalize:
+    environment: lanes
+    steps:
+      - uses: mikelward/lanes@main
+        with:
+          mode: gate
+          app-id: ${{ secrets.LANES_APP_ID }}
+          app-private-key: ${{ secrets.LANES_APP_PRIVATE_KEY }}
+"""
+        unhanded = """jobs:
+  check:
+    steps:
+      - uses: mikelward/lanes@main
+        with:
+          mode: gate
+"""
+        findings = credentials.ambient_gate_findings(
+            {
+                credentials.WorkflowName("ci.yml"): leftover,
+                credentials.WorkflowName("other.yml"): unhanded,
+            }
+        )
+        self.assertEqual(len(findings), 2)
+        self.assertIn("old `gate` steps are left over", findings[0])
+        self.assertIn("`old` in ci", findings[0])
+        self.assertIn("without the lanes App's credentials", findings[1])
+        self.assertIn("`check` in other", findings[1])
+
+
 if __name__ == "__main__":
     unittest.main()
