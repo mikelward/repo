@@ -53,6 +53,7 @@ class AdviceTest(unittest.TestCase):
         for text, said in (
             ("failed to set secret: HTTP 500 (https://api.github.com/x)", "Temporary: yes, a fault at GitHub's end."),
             ("gh: API rate limit exceeded (HTTP 403)", "Temporary: yes, GitHub's request limit."),
+            ("gh: Too Many Requests (HTTP 429)", "Temporary: yes, GitHub's request limit."),
             ("error connecting to api.github.com", "Temporary: probably,"),
             ("gh: Bad credentials (HTTP 401)", "Temporary: no. Run `gh auth login`"),
             ("gh: Resource not accessible (HTTP 403)", "Temporary: no, GitHub refused it."),

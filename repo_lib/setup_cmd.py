@@ -1612,9 +1612,9 @@ def _plan_credentials(repo, specs, rotate=False):
     ):
         return plan
     if on_default(publishers) and rested_state["ambient gate"]:
-        ambient = credentials.ambient_gate_finding(on_default(texts))
-        plan.unfixed.append(ambient)
-        plan.binding_safe.append(ambient)
+        for ambient in credentials.ambient_gate_findings(on_default(texts)):
+            plan.unfixed.append(ambient)
+            plan.binding_safe.append(ambient)
     if on_default(publishers) and not rested_state["status publishers"]:
         # The pair reaches only `classify` steps: the generated lane has
         # its credential, and the required `lanes` status is still posted
@@ -4114,7 +4114,9 @@ def _run(args, log=None):
         # Still a failure for the run's exit status, under a tag the
         # binding step does not read (see CredentialsPlan.binding_safe).
         suffix = ":ambient-gate" if reason in credentials_plan.binding_safe else ""
-        failed.append(f"credential:{reason.split(':', 1)[0]}{suffix}")
+        tag = f"credential:{reason.split(':', 1)[0]}{suffix}"
+        if tag not in failed:
+            failed.append(tag)
     if not show_plan:
         # A supplied --credential this run did nothing with -- never
         # gated behind quiet mode; see CredentialsPlan.always_report.

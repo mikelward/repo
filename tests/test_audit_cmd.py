@@ -2493,8 +2493,9 @@ class LanesCredentialAuditTest(unittest.TestCase):
         code, out, err = _run(fake, [REPO])
         self.assertIn(
             "[FIX] lanes: environment 'lanes' admits protected branches, which is every branch while no "
-            "branch-protection rule exists (a ruleset is not one) and every protected branch otherwise -- "
-            "restrict it to 'main' in the environment's settings",
+            "branch-protection rule exists (a ruleset is not one) and every protected branch otherwise.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            "    To fix: restrict it to 'main' in the environment's settings",
             out,
         )
         self.assertNotIn("[ok] lanes: environment", out)
@@ -2509,7 +2510,9 @@ class LanesCredentialAuditTest(unittest.TestCase):
         self.assertIn(
             "[FIX] lanes: LANES_APP_ID, LANES_APP_PRIVATE_KEY is a repository secret, which reaches every job "
             "of every workflow -- a same-repo pull request's push-triggered run included, which is the hole "
-            f"trusted publishing exists to close -- {self.MOVE} moves it into the 'lanes' environment",
+            "trusted publishing exists to close.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            f"    To fix: {self.MOVE} moves it into the 'lanes' environment.",
             out,
         )
         self.assertNotIn("holds no App credential", out)
@@ -2522,15 +2525,17 @@ class LanesCredentialAuditTest(unittest.TestCase):
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)
         self.assertIn(
-            "[FIX] lanes: environment 'lanes' holds no App credential (LANES_APP_ID and LANES_APP_PRIVATE_KEY) "
-            f"-- the workflow cannot publish the `lanes` status the ruleset requires; {self.MOVE} sets one",
+            "[FIX] lanes: environment 'lanes' holds no App credential (LANES_APP_ID and LANES_APP_PRIVATE_KEY), "
+            "so the workflow cannot publish the `lanes` status the ruleset requires.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            f"    To fix: {self.MOVE} sets one.",
             out,
         )
         self.assertNotIn("environment 'lanes' can be reached", out)
         # Half a pair at repository level is named as half.
         fake.repo_secrets = ["LANES_APP_ID"]
         code, out, err = _run(fake, [REPO])
-        self.assertIn(", and LANES_APP_ID is only half of the App pair --", out)
+        self.assertIn(", and LANES_APP_ID is only half of the App pair,", out)
 
     def test_a_publishing_job_without_the_environment_is_a_fix(self):
         fake = self._publisher(self.PUBLISHER.replace("    environment: lanes\n", ""))
@@ -2540,9 +2545,10 @@ class LanesCredentialAuditTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn(
             "[FIX] lanes: ci publishes the lanes status as the App from a job that does not declare "
-            "`environment: lanes`, so a credential in that environment never reaches it -- `init` fails "
-            "outright and `gate` silently falls back to the ambient check-run; declare the environment on "
-            "every job that takes `app-id`",
+            "`environment: lanes`, so a credential in that environment never reaches it (`init` fails "
+            "outright and `gate` silently falls back to an ordinary check).\n"
+            "    Temporary: no, it stays until fixed.\n"
+            "    To fix: declare the environment on every job that takes `app-id`.",
             out,
         )
         self.assertNotIn("[ok] lanes: the App credential", out)
@@ -2741,7 +2747,9 @@ class LanesCredentialAuditTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn(
             "[FIX] lanes: ci hands mikelward/lanes one of `app-id` and `app-private-key` without the other, "
-            "so the step cannot authenticate as the App and publishes nothing; hand it both",
+            "so the step cannot authenticate as the App and publishes nothing.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            "    To fix: hand it both.",
             out,
         )
         # Not unused -- the pair is plainly meant for it -- and not healthy.
@@ -2772,9 +2780,10 @@ class LanesCredentialAuditTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("[ok] lanes: the App credential lives in the 'lanes' environment", out)
         self.assertIn(
-            "[FIX] lanes: environment 'lanes' can be reached from any branch -- a same-repo pull request's "
-            "push-triggered workflow reads the App credential exactly as the trusted jobs do; "
-            f"`repo setup {REPO}` restricts it to 'main'",
+            "[FIX] lanes: environment 'lanes' can be reached from any branch: a same-repo pull request's "
+            "push-triggered workflow reads the App credential exactly as the trusted jobs do.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            f"    To fix: `repo setup {REPO}` restricts it to 'main'.",
             out,
         )
 
@@ -2896,9 +2905,11 @@ class LanesCredentialAuditTest(unittest.TestCase):
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)
         self.assertIn(
-            "[FIX] lanes: environment 'lanes' admits no branch at all -- custom-policy mode with no branch "
+            "[FIX] lanes: environment 'lanes' admits no branch at all: custom-policy mode with no branch "
             "named, the state a restriction leaves when its second write fails, so no job reaches the "
-            f"credential; `repo setup {REPO}` completes it with 'main'",
+            "credential.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            f"    To fix: `repo setup {REPO}` completes it with 'main'.",
             out,
         )
 
@@ -2909,8 +2920,9 @@ class LanesCredentialAuditTest(unittest.TestCase):
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)
         self.assertIn(
-            "[FIX] lanes: environment 'lanes' is restricted to 'main', 'tag:v*', not to 'main' alone -- "
-            "restrict it to 'main' in the environment's settings (`repo setup` rewrites no policy someone set)",
+            "[FIX] lanes: environment 'lanes' is restricted to 'main', 'tag:v*', not to 'main' alone.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            "    To fix: restrict it to 'main' in the environment's settings (`repo setup` rewrites no policy someone set).",
             out,
         )
         fake.default_branch = "trunk"
@@ -2932,7 +2944,9 @@ class LanesCredentialAuditTest(unittest.TestCase):
         self.assertIn(
             "[FIX] LANES_APP_ID as a repository secret and LANES_APP_PRIVATE_KEY in the 'lanes' environment, "
             "but no workflow here publishes the lanes status as the App (a mikelward/lanes step taking "
-            f"`app-id`) -- `repo setup {REPO}` deletes it",
+            "`app-id`).\n"
+            "    Temporary: no, it stays until fixed.\n"
+            f"    To fix: `repo setup {REPO}` deletes it.",
             out,
         )
         self.assertNotIn("moves it into", out)
@@ -2961,8 +2975,11 @@ class LanesCredentialAuditTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn(
             "[FIX] lanes: ci calls a reusable workflow this cannot read, and a lanes step in that "
-            "workflow is invisible here -- whether the credential publishes cannot be told, so it "
-            "is kept (`repo setup` deletes nothing of its until a workflow here publishes readably)",
+            "workflow is invisible here, so whether the credential publishes cannot be told and it "
+            "is kept.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            "    To fix: run mikelward/lanes in a workflow of this repository, or delete the unused "
+            "credential by hand (`repo setup` deletes nothing of its until a workflow here publishes readably).",
             out,
         )
         self.assertNotIn("deletes it", out)
@@ -3002,9 +3019,10 @@ class LanesCredentialAuditTest(unittest.TestCase):
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)
         self.assertIn(
-            "[FIX] lanes: ci mentions mikelward/lanes in a shape this cannot read as a step -- whether the "
-            "App credential is used there cannot be told; write it as a step-level `uses:` (`repo setup` "
-            "moves or deletes nothing of its until then)",
+            "[FIX] lanes: ci mentions mikelward/lanes in a shape this cannot read as a step, so whether the "
+            "App credential is used there cannot be told.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            "    To fix: write it as a step-level `uses:` (`repo setup` moves or deletes nothing of its until then).",
             out,
         )
         self.assertNotIn("[ok] lanes", out)
@@ -3045,8 +3063,10 @@ class SecretsAuditTest(unittest.TestCase):
         code, out, err = _run(self._hub_repo("go-update"), [REPO])
         self.assertEqual(code, 0, err)
         self.assertIn(
-            "[FIX] update: environment 'update' holds no UPDATE_APP_ID, UPDATE_APP_PRIVATE_KEY -- the batch "
-            "opens its pull requests as GITHUB_TOKEN; `repo setup --credential UPDATE_APP_ID=PATH "
+            "[FIX] update: environment 'update' holds no UPDATE_APP_ID, UPDATE_APP_PRIVATE_KEY: the batch "
+            "opens its pull requests as GITHUB_TOKEN.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            "    To fix: `repo setup --credential UPDATE_APP_ID=PATH "
             f"--credential UPDATE_APP_PRIVATE_KEY=PATH {REPO}` sets",
             out,
         )
@@ -3082,7 +3102,12 @@ class SecretsAuditTest(unittest.TestCase):
         }
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)
-        self.assertIn("reads the hub's own credential -- point it at UPDATE_APP_ID", out)
+        self.assertIn(
+            "reads the hub's own credential.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            "    To fix: point it at UPDATE_APP_ID",
+            out,
+        )
         self.assertNotIn("deletes them", out)
 
     def test_the_shared_pair_a_workflow_reads_directly_is_not_unused(self):
@@ -3155,7 +3180,9 @@ class SecretsAuditTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn(
             "[FIX] gradle-update: gradle-update passes its secrets by name, so a credential in the "
-            "'gradle-update' environment never reaches the batch -- convert the caller to `secrets: inherit`",
+            "'gradle-update' environment never reaches the batch.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            "    To fix: convert the caller to `secrets: inherit`.",
             out,
         )
         self.assertNotIn("[ok] gradle-update:", out)
@@ -3337,8 +3364,9 @@ class SecretsAuditTest(unittest.TestCase):
     def test_a_called_workflows_open_environment_is_a_fix_naming_setup(self):
         out = self._shots(environments={"ci-screenshots": self.R2})
         self.assertIn(
-            f"[FIX] ci-screenshots: environment 'ci-screenshots' can be reached from any branch -- "
-            f"`repo setup {REPO}` restricts it to 'main'\n",
+            "[FIX] ci-screenshots: environment 'ci-screenshots' can be reached from any branch.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            f"    To fix: run `repo setup {REPO}` to restrict it to 'main'.\n",
             out,
         )
         out = self._shots(environments={"ci-screenshots": self.R2}, env_policies={"ci-screenshots": ["main"]})
@@ -3361,7 +3389,7 @@ class SecretsAuditTest(unittest.TestCase):
         texts = {"ci.yml": self.SHOTS.replace("pull_request_target", "pull_request")}
         out = self._shots(environments={"ci-screenshots": self.R2}, workflow_texts=texts)
         self.assertIn("and ci runs on a pull request", out)
-        self.assertIn("run it on another event, then `repo setup", out)
+        self.assertIn("runs it on another event, then run `repo setup", out)
         out = self._shots(
             environments={"ci-screenshots": self.R2},
             workflow_texts=texts,
@@ -3373,12 +3401,12 @@ class SecretsAuditTest(unittest.TestCase):
         out = self._shots(environments={"ci-screenshots": self.R2[:1]})
         self.assertIn(
             "[FIX] ci-screenshots: environment 'ci-screenshots' holds no "
-            "SCREENSHOT_DIFF_R2_ACCOUNT_ID, SCREENSHOT_DIFF_R2_PUBLIC_URL -- ",
+            "SCREENSHOT_DIFF_R2_ACCOUNT_ID, SCREENSHOT_DIFF_R2_PUBLIC_URL: ",
             out,
         )
         self.assertIn(
             "`repo setup --credential SCREENSHOT_DIFF_R2_ACCOUNT_ID=PATH "
-            f"--credential SCREENSHOT_DIFF_R2_PUBLIC_URL=PATH {REPO}` sets what is missing",
+            f"--credential SCREENSHOT_DIFF_R2_PUBLIC_URL=PATH {REPO}` sets what is missing.",
             out,
         )
         self.assertNotIn("[ok] ci-screenshots", out)
@@ -3390,7 +3418,9 @@ class SecretsAuditTest(unittest.TestCase):
         flags = " ".join(f"--credential {name}=PATH" for name in self.R2)
         self.assertIn(
             "[FIX] SCREENSHOT_DIFF_R2_TOKEN is a repository secret, which reaches every job of "
-            f"every workflow -- `repo setup {flags} {REPO}` moves it into the 'ci-screenshots' environment",
+            "every workflow.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            f"    To fix: `repo setup {flags} {REPO}` moves it into the 'ci-screenshots' environment.",
             out,
         )
 
@@ -3483,9 +3513,10 @@ class SecretsAuditTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("[FIX] rust-update: RUST_UPDATE_APP_ID is a repository secret", out)
         self.assertIn(
-            "[FIX] rust-update: environment 'rust-update' holds no batch credential (RUST_UPDATE_PAT, or RUST_UPDATE_APP_ID and RUST_UPDATE_APP_PRIVATE_KEY), and RUST_UPDATE_APP_ID is only half of the App pair -- the batch opens its pull requests as GITHUB_TOKEN; "
-            "`repo setup --credential UPDATE_APP_ID=PATH --credential UPDATE_APP_PRIVATE_KEY=PATH "
-            f"{REPO}` sets one",
+            "[FIX] rust-update: environment 'rust-update' holds no batch credential (RUST_UPDATE_PAT, or RUST_UPDATE_APP_ID and RUST_UPDATE_APP_PRIVATE_KEY), and RUST_UPDATE_APP_ID is only half of the App pair, so the batch opens its pull requests as GITHUB_TOKEN.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            "    To fix: `repo setup --credential UPDATE_APP_ID=PATH --credential UPDATE_APP_PRIVATE_KEY=PATH "
+            f"{REPO}` sets one.",
             out,
         )
 
@@ -3540,9 +3571,10 @@ class SecretsAuditTest(unittest.TestCase):
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)
         self.assertIn(
-            "[FIX] npm-update: environment 'npm-update' holds no batch credential (NPM_UPDATE_PAT, or NPM_UPDATE_APP_ID and NPM_UPDATE_APP_PRIVATE_KEY) -- the batch opens its pull requests as GITHUB_TOKEN; "
-            "`repo setup --credential UPDATE_APP_ID=PATH --credential UPDATE_APP_PRIVATE_KEY=PATH "
-            f"{REPO}` sets one",
+            "[FIX] npm-update: environment 'npm-update' holds no batch credential (NPM_UPDATE_PAT, or NPM_UPDATE_APP_ID and NPM_UPDATE_APP_PRIVATE_KEY), so the batch opens its pull requests as GITHUB_TOKEN.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            "    To fix: `repo setup --credential UPDATE_APP_ID=PATH --credential UPDATE_APP_PRIVATE_KEY=PATH "
+            f"{REPO}` sets one.",
             out,
         )
         # Nothing was read from an environment that does not exist.
@@ -3555,8 +3587,9 @@ class SecretsAuditTest(unittest.TestCase):
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)
         self.assertIn(
-            "[FIX] batch credential(s) for a batch this repository does not run: NPM_UPDATE_PAT -- "
-            f"`repo setup {REPO}` deletes them",
+            "[FIX] batch credential(s) for a batch this repository does not run: NPM_UPDATE_PAT.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            f"    To fix: `repo setup {REPO}` deletes them.",
             out,
         )
 
@@ -3572,8 +3605,9 @@ class SecretsAuditTest(unittest.TestCase):
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)
         self.assertIn(
-            "[FIX] batch credential(s) for a batch this repository does not run, in the 'rust-update' environment: RUST_UPDATE_PAT -- "
-            f"`repo setup {REPO}` deletes them",
+            "[FIX] batch credential(s) for a batch this repository does not run, in the 'rust-update' environment: RUST_UPDATE_PAT.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            f"    To fix: `repo setup {REPO}` deletes them.",
             out,
         )
         # The environment of a batch that IS run, and an unrelated secret
@@ -3593,8 +3627,9 @@ class SecretsAuditTest(unittest.TestCase):
         code, out, err = _run(fake, [REPO])
         self.assertEqual(code, 0, err)
         self.assertIn(
-            "[FIX] CI_COMMIT_ARTIFACT_TOKEN is a repository secret, which reaches every job of every workflow -- "
-            f"`repo setup --credential CI_COMMIT_ARTIFACT_TOKEN=PATH {REPO}` moves it into the 'ci-commit-artifact' environment",
+            "[FIX] CI_COMMIT_ARTIFACT_TOKEN is a repository secret, which reaches every job of every workflow.\n"
+            "    Temporary: no, it stays until fixed.\n"
+            f"    To fix: `repo setup --credential CI_COMMIT_ARTIFACT_TOKEN=PATH {REPO}` moves it into the 'ci-commit-artifact' environment.",
             out,
         )
         # A fleet credential, so not also listed for review by hand.
